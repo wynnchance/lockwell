@@ -4,10 +4,20 @@ import { DatabaseSync } from "node:sqlite";
 import {
   SCHEMA_SQL,
   type LockwellStore,
+  type RecoveryEnvelope,
   type SessionRow,
   type UserRow,
   type VaultRow,
 } from "./store.js";
+
+const RECOVERY_COLUMNS = [
+  "recovery_salt TEXT",
+  "recovery_iterations INTEGER",
+  "recovery_auth_hash TEXT",
+  "recovery_iv TEXT",
+  "recovery_ciphertext TEXT",
+  "recovery_updated_at TEXT",
+];
 
 export class SqliteStore implements LockwellStore {
   readonly sqlite: DatabaseSync;
@@ -20,6 +30,18 @@ export class SqliteStore implements LockwellStore {
     this.sqlite.exec("PRAGMA journal_mode = WAL;");
     this.sqlite.exec("PRAGMA foreign_keys = ON;");
     this.sqlite.exec(SCHEMA_SQL);
+    this.ensureRecoveryColumns();
+  }
+
+  private ensureRecoveryColumns(): void {
+    const columns = this.sqlite.prepare("PRAGMA table_info(users)").all() as Array<{ name: string }>;
+    const names = new Set(columns.map((column) => column.name));
+    for (const definition of RECOVERY_COLUMNS) {
+      const name = definition.split(" ")[0]!;
+      if (!names.has(name)) {
+        this.sqlite.exec(`ALTER TABLE users ADD COLUMN ${definition}`);
+      }
+    }
   }
 
   async getUserByEmail(email: string): Promise<UserRow | null> {
@@ -62,6 +84,25 @@ export class SqliteStore implements LockwellStore {
     this.sqlite
       .prepare("UPDATE users SET salt = ?, kdf_iterations = ?, auth_hash = ? WHERE id = ?")
       .run(salt, iterations, authHash, userId);
+  }
+
+  async updateUserRecovery(userId: string, recovery: RecoveryEnvelope): Promise<void> {
+    this.sqlite
+      .prepare(
+        `UPDATE users
+         SET recovery_salt = ?, recovery_iterations = ?, recovery_auth_hash = ?,
+             recovery_iv = ?, recovery_ciphertext = ?, recovery_updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        recovery.salt,
+        recovery.iterations,
+        recovery.authHash,
+        recovery.iv,
+        recovery.ciphertext,
+        recovery.updatedAt,
+        userId,
+      );
   }
 
   async getVault(userId: string): Promise<VaultRow | null> {

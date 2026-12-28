@@ -17,6 +17,7 @@ import {
   type EncryptedBlob,
   type VaultData,
 } from "./types";
+import { assertVaultData } from "./vault";
 
 const AES_IV_BYTES = 12;
 const SALT_BYTES = 16;
@@ -211,11 +212,8 @@ export async function decryptVault(
 ): Promise<VaultData> {
   const plaintext = await decryptBytes(key, blob);
   try {
-    const parsed = JSON.parse(utf8Decode(plaintext)) as VaultData;
-    if (!parsed || !Array.isArray(parsed.items)) {
-      throw new CryptoError("Vault payload is invalid");
-    }
-    return parsed;
+    const parsed = JSON.parse(utf8Decode(plaintext)) as unknown;
+    return assertVaultData(parsed);
   } catch (error) {
     if (error instanceof CryptoError) {
       throw error;
@@ -267,6 +265,26 @@ export async function openEncryptedBackup(
     iv: backup.cipher.iv,
     ciphertext: backup.cipher.ciphertext,
   });
+}
+
+export function assertEncryptedBackup(value: unknown): EncryptedBackup {
+  if (!value || typeof value !== "object") {
+    throw new CryptoError("This file is not a Lockwell encrypted backup");
+  }
+  const backup = value as EncryptedBackup;
+  if (backup.format !== BACKUP_FORMAT) {
+    throw new CryptoError("This file is not a Lockwell encrypted backup");
+  }
+  if (!backup.kdf || backup.kdf.name !== "PBKDF2-SHA256" || typeof backup.kdf.salt !== "string") {
+    throw new CryptoError("Backup KDF parameters are invalid");
+  }
+  if (!backup.cipher || backup.cipher.name !== "AES-256-GCM") {
+    throw new CryptoError("Backup cipher is invalid");
+  }
+  if (typeof backup.cipher.iv !== "string" || typeof backup.cipher.ciphertext !== "string") {
+    throw new CryptoError("Backup payload is invalid");
+  }
+  return backup;
 }
 
 export function fingerprintVerifier(authVerifier: string): string {

@@ -9,6 +9,7 @@ export function SettingsModal({
   onChangePassword,
   onExport,
   onImport,
+  onCreateRecoveryKit,
   onInstall,
   onLogout,
   onForget,
@@ -20,6 +21,7 @@ export function SettingsModal({
   onChangePassword: (currentPassword: string, nextPassword: string) => Promise<void>;
   onExport: (password: string) => Promise<void>;
   onImport: (file: File, password: string) => Promise<void>;
+  onCreateRecoveryKit: (password: string) => Promise<void>;
   onInstall: () => void;
   onLogout: () => void;
   onForget: () => void;
@@ -31,6 +33,7 @@ export function SettingsModal({
   const [backupPassword, setBackupPassword] = useState("");
   const [importPassword, setImportPassword] = useState("");
   const [importFile, setImportFile] = useState<File | null>(null);
+  const [recoveryPassword, setRecoveryPassword] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -89,6 +92,14 @@ export function SettingsModal({
             <option value={30}>30 minutes</option>
             <option value={0}>Never</option>
           </select>
+        </label>
+        <label className="row">
+          <input
+            type="checkbox"
+            checked={draft.lockOnHide}
+            onChange={(event) => setDraft({ ...draft, lockOnHide: event.target.checked })}
+          />
+          Lock when the device sleeps or Lockwell is in the background
         </label>
         <label className="field">
           <span>Clear clipboard after copy</span>
@@ -167,8 +178,8 @@ export function SettingsModal({
         <hr style={{ border: 0, borderTop: "1px solid var(--line)", width: "100%" }} />
         <h3>Encrypted backup</h3>
         <p className="tiny muted">
-          Export writes an encrypted JSON file. It cannot be opened without the master password used
-          at export time.
+          Export writes an encrypted JSON file that can be restored later without Cloudflare or the
+          sync server. It cannot be opened without the master password used at export time.
         </p>
         <label className="field">
           <span>Master password for export</span>
@@ -214,6 +225,32 @@ export function SettingsModal({
           }
         >
           Import encrypted backup
+        </button>
+
+        <hr style={{ border: 0, borderTop: "1px solid var(--line)", width: "100%" }} />
+        <h3>Emergency recovery kit</h3>
+        <p className="tiny muted">
+          Creates a recovery key and an encrypted copy of this vault. The key never goes to the
+          server. Anyone with the kit can open the vault, so store it offline. Creating a new kit
+          replaces the previous recovery key.
+        </p>
+        <label className="field">
+          <span>Master password to create a recovery kit</span>
+          <input
+            type="password"
+            value={recoveryPassword}
+            onChange={(event) => setRecoveryPassword(event.target.value)}
+          />
+        </label>
+        <button
+          className="btn"
+          type="button"
+          disabled={busy}
+          onClick={() =>
+            run(() => onCreateRecoveryKit(recoveryPassword), "Recovery kit downloaded")
+          }
+        >
+          Download and print recovery kit
         </button>
 
         <hr style={{ border: 0, borderTop: "1px solid var(--line)", width: "100%" }} />

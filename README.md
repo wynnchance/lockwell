@@ -13,7 +13,7 @@ Lockwell is a cross-device password manager and installable PWA. Vault encryptio
 - Changing the master password re-encrypts the vault locally, then uploads the new blob.
 - Encrypted backup export/import uses the same client-side cryptography.
 
-If the master password is lost, the vault cannot be recovered. Keep an encrypted backup.
+If the master password is lost, use a recovery kit or an encrypted backup. Lockwell cannot recover either secret for you. The recovery key never leaves the device except in the kit you download or print.
 
 ## Features
 
@@ -22,9 +22,14 @@ If the master password is lost, the vault cannot be recovered. Keep an encrypted
 - Search, filters, and favorites
 - Password and passphrase generator with a strength meter
 - Copy username, password, and TOTP with automatic clipboard clearing
-- Auto-lock and instant lock
+- Auto-lock, lock on background, and instant lock
 - Cloud sync with revision checks and conflict handling
 - Offline unlock from an IndexedDB cache of the encrypted vault
+- Encrypted version history for 30 days
+- Per-login password history
+- Recycle bin with 30-day restore
+- Emergency recovery kit with a recovery key that never goes to the server
+- Encrypted backups that can be restored without the sync server
 - Light and dark mode, mobile-first layout, installable PWA
 
 ## Run locally

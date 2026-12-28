@@ -5,10 +5,14 @@ import { StrengthMeter } from "./StrengthMeter";
 export function WelcomeView({
   onLogin,
   onRegister,
+  onRecover,
+  onRestoreBackup,
   offlineHint,
 }: {
   onLogin: () => void;
   onRegister: () => void;
+  onRecover: () => void;
+  onRestoreBackup: () => void;
   offlineHint: boolean;
 }) {
   return (
@@ -35,6 +39,12 @@ export function WelcomeView({
         </button>
         <button className="btn full" type="button" onClick={onLogin}>
           Sign in
+        </button>
+        <button className="btn btn-ghost full" type="button" onClick={onRecover}>
+          Recover with a recovery kit
+        </button>
+        <button className="btn btn-ghost full" type="button" onClick={onRestoreBackup}>
+          Restore an encrypted backup
         </button>
       </div>
     </div>
@@ -237,6 +247,154 @@ export function UnlockView({
         </button>
         <button className="btn btn-ghost full" type="button" onClick={onSwitchAccount}>
           Use a different account
+        </button>
+      </form>
+    </div>
+  );
+}
+
+export function RecoverView({
+  busy,
+  error,
+  onBack,
+  onSubmit,
+}: {
+  busy: boolean;
+  error: string;
+  onBack: () => void;
+  onSubmit: (input: {
+    email: string;
+    recoveryKey: string;
+    kitFile: File | null;
+    newPassword: string;
+  }) => void;
+}) {
+  const [email, setEmail] = useState("");
+  const [recoveryKey, setRecoveryKey] = useState("");
+  const [kitFile, setKitFile] = useState<File | null>(null);
+  const [newPassword, setNewPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  return (
+    <div className="auth-page">
+      <form
+        className="auth-card stack"
+        onSubmit={(event) => {
+          event.preventDefault();
+          onSubmit({ email, recoveryKey, kitFile, newPassword });
+        }}
+      >
+        <button className="btn btn-ghost" type="button" onClick={onBack}>
+          Back
+        </button>
+        <h2>Recover vault</h2>
+        <p className="muted">
+          Use the recovery key from your kit. If you have the downloaded kit file, Lockwell can
+          restore the vault even without the sync server. A new master password is required.
+        </p>
+        {error ? <div className="banner error">{error}</div> : null}
+        <label className="field">
+          <span>Email</span>
+          <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} required />
+        </label>
+        <label className="field">
+          <span>Recovery key</span>
+          <input
+            value={recoveryKey}
+            onChange={(event) => setRecoveryKey(event.target.value)}
+            placeholder="XXXX-XXXX-XXXX-XXXX"
+            required={!kitFile}
+          />
+        </label>
+        <label className="field">
+          <span>Recovery kit file, optional if the kit was saved online</span>
+          <input
+            type="file"
+            accept="application/json,.json"
+            onChange={(event) => setKitFile(event.target.files?.[0] ?? null)}
+          />
+        </label>
+        <label className="field">
+          <span>New master password</span>
+          <input
+            type="password"
+            value={newPassword}
+            onChange={(event) => setNewPassword(event.target.value)}
+            minLength={12}
+            required
+          />
+        </label>
+        <label className="field">
+          <span>Confirm new master password</span>
+          <input
+            type="password"
+            value={confirm}
+            onChange={(event) => setConfirm(event.target.value)}
+            required
+          />
+        </label>
+        <button
+          className="btn btn-primary full"
+          type="submit"
+          disabled={busy || newPassword.length < 12 || newPassword !== confirm}
+        >
+          {busy ? "Recovering locally…" : "Recover and set a new password"}
+        </button>
+      </form>
+    </div>
+  );
+}
+
+export function RestoreBackupView({
+  busy,
+  error,
+  onBack,
+  onSubmit,
+}: {
+  busy: boolean;
+  error: string;
+  onBack: () => void;
+  onSubmit: (file: File, password: string) => void;
+}) {
+  const [file, setFile] = useState<File | null>(null);
+  const [password, setPassword] = useState("");
+  return (
+    <div className="auth-page">
+      <form
+        className="auth-card stack"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (file) onSubmit(file, password);
+        }}
+      >
+        <button className="btn btn-ghost" type="button" onClick={onBack}>
+          Back
+        </button>
+        <h2>Restore encrypted backup</h2>
+        <p className="muted">
+          The backup is decrypted in this browser. After it opens, sign in or create a vault to save
+          it. Cloudflare is not required to read the file.
+        </p>
+        {error ? <div className="banner error">{error}</div> : null}
+        <label className="field">
+          <span>Backup file</span>
+          <input
+            type="file"
+            accept="application/json,.json"
+            onChange={(event) => setFile(event.target.files?.[0] ?? null)}
+            required
+          />
+        </label>
+        <label className="field">
+          <span>Master password used for that backup</span>
+          <input
+            type="password"
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+            required
+          />
+        </label>
+        <button className="btn btn-primary full" type="submit" disabled={busy || !file}>
+          {busy ? "Decrypting backup…" : "Decrypt backup"}
         </button>
       </form>
     </div>

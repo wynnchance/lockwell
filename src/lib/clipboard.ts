@@ -18,21 +18,23 @@ export async function copySecret(
   }
 }
 
-export async function clearClipboardIfUnchanged(): Promise<void> {
+export async function clearClipboardIfUnchanged(): Promise<boolean> {
   try {
     const current = await navigator.clipboard.readText();
-    if (current === lastCopied) {
+    if (current === lastCopied && lastCopied) {
       await navigator.clipboard.writeText("");
+      lastCopied = "";
+      clearTimer = null;
+      return true;
     }
-  } catch {
-    try {
-      await navigator.clipboard.writeText("");
-    } catch {
-      // Clipboard access can be blocked by the browser.
-    }
-  } finally {
     lastCopied = "";
     clearTimer = null;
+    return false;
+  } catch {
+    // If the clipboard cannot be read, leave its contents alone.
+    lastCopied = "";
+    clearTimer = null;
+    return false;
   }
 }
 
@@ -42,3 +44,4 @@ export function cancelClipboardClear(): void {
     clearTimer = null;
   }
 }
+

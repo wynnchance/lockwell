@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { deriveSecrets, encryptVault, generateSalt } from "../src/lib/crypto.ts";
+import { createRecoveryKit } from "../src/lib/recovery.ts";
 import { bytesToBase64 } from "../src/lib/encoding.ts";
 import { emptyVault, KDF_ITERATIONS } from "../src/lib/types.ts";
 import { createLogin } from "../src/lib/vault.ts";
@@ -118,6 +119,66 @@ describe("Lockwell API", () => {
       });
       expect(staleWrite.response.status).toBe(409);
       expect(staleWrite.payload.vault.revision).toBe(2);
+    });
+  });
+
+  it("stores only a recovery ciphertext and can reset the master password with the recovery verifier", async () => {
+    await withServer(async (baseUrl) => {
+      const registered = await registerUser(baseUrl, "recover@example.com", "recover-password-1");
+      const { kit, secrets, salt } = await createRecoveryKit("recover@example.com", registered.vault);
+      const saved = await jsonFetch(baseUrl, "/api/account/recovery", {
+        method: "POST",
+        token: registered.payload.token,
+        body: JSON.stringify({
+          salt: bytesToBase64(salt),
+          kdfIterations: KDF_ITERATIONS,
+          authVerifier: secrets.authVerifier,
+          vault: { iv: kit.cipher.iv, ciphertext: kit.cipher.ciphertext },
+        }),
+      });
+      expect(saved.response.status).toBe(200);
+
+      const prelogin = await jsonFetch(baseUrl, "/api/auth/recovery/prelogin", {
+        method: "POST",
+        body: JSON.stringify({ email: "recover@example.com" }),
+      });
+      expect(prelogin.payload.enabled).toBe(true);
+      expect(JSON.stringify(prelogin.payload)).not.toContain("plain-password-should-never-leak");
+      expect(JSON.stringify(prelogin.payload)).not.toContain(kit.recoveryKey);
+
+      const nextSalt = generateSalt();
+      const nextSecrets = await deriveSecrets("recover-password-2", nextSalt, KDF_ITERATIONS);
+      const nextBlob = await encryptVault(nextSecrets.encryptionKey, registered.vault);
+      const recovered = await jsonFetch(baseUrl, "/api/auth/recover", {
+        method: "POST",
+        body: JSON.stringify({
+          email: "recover@example.com",
+          recoveryVerifier: secrets.authVerifier,
+          newSalt: bytesToBase64(nextSalt),
+          newKdfIterations: KDF_ITERATIONS,
+          newAuthVerifier: nextSecrets.authVerifier,
+          vault: nextBlob,
+        }),
+      });
+      expect(recovered.response.status).toBe(200);
+
+      const oldLogin = await jsonFetch(baseUrl, "/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify({
+          email: "recover@example.com",
+          authVerifier: registered.secrets.authVerifier,
+        }),
+      });
+      expect(oldLogin.response.status).toBe(401);
+
+      const newLogin = await jsonFetch(baseUrl, "/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify({
+          email: "recover@example.com",
+          authVerifier: nextSecrets.authVerifier,
+        }),
+      });
+      expect(newLogin.response.status).toBe(200);
     });
   });
 });

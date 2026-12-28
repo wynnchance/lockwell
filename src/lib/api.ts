@@ -148,3 +148,51 @@ export function changeRemotePassword(
 export function isConflictError(error: unknown): error is ApiError {
   return error instanceof ApiError && error.status === 409;
 }
+
+export function isAuthError(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.status === 401;
+}
+
+export interface RecoveryPreloginResponse {
+  enabled: boolean;
+  salt: string | null;
+  kdfIterations: number | null;
+  vault: EncryptedBlob | null;
+}
+
+export function saveRecoveryEnvelope(
+  token: string,
+  input: {
+    salt: string;
+    kdfIterations: number;
+    authVerifier: string;
+    vault: EncryptedBlob;
+  },
+): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>("/api/account/recovery", {
+    method: "POST",
+    token,
+    body: JSON.stringify(input),
+  });
+}
+
+export function recoveryPrelogin(email: string): Promise<RecoveryPreloginResponse> {
+  return request<RecoveryPreloginResponse>("/api/auth/recovery/prelogin", {
+    method: "POST",
+    body: JSON.stringify({ email }),
+  });
+}
+
+export function recoverAccount(input: {
+  email: string;
+  recoveryVerifier: string;
+  newSalt: string;
+  newKdfIterations: number;
+  newAuthVerifier: string;
+  vault: EncryptedBlob;
+}): Promise<AuthSuccess> {
+  return request<AuthSuccess>("/api/auth/recover", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}

@@ -128,6 +128,116 @@ export async function handleApi(request: Request, ctx: ApiContext): Promise<Resp
       return json({ ok: true, service: "lockwell" });
     }
 
+    if (method === "POST" && path === "/api/auth/recovery/prelogin") {
+      const body = await readJson(request);
+      const email = normalizeEmail(String(body.email ?? ""));
+      if (!isValidEmail(email)) {
+        return json({ error: "Enter a valid email address" }, 400);
+      }
+      if (!(await ctx.store.hitRateLimit(`${ctx.clientIp}:recovery-prelogin:${email}`, 20, 15 * 60 * 1000))) {
+        return json({ error: "Too many attempts. Try again later." }, 429);
+      }
+      const user = await ctx.store.getUserByEmail(email);
+      if (!user?.recovery_salt || !user.recovery_iv || !user.recovery_ciphertext) {
+        return json({
+          enabled: false,
+          salt: await dummySaltForEmail(email, ctx.pepper),
+          kdfIterations: MIN_KDF_ITERATIONS,
+          vault: null,
+        });
+      }
+      return json({
+        enabled: true,
+        salt: user.recovery_salt,
+        kdfIterations: user.recovery_iterations ?? MIN_KDF_ITERATIONS,
+        vault: {
+          iv: user.recovery_iv,
+          ciphertext: user.recovery_ciphertext,
+          revision: 0,
+          updatedAt: user.recovery_updated_at,
+        },
+      });
+    }
+
+    if (method === "POST" && path === "/api/auth/recover") {
+      const body = await readJson(request);
+      const email = normalizeEmail(String(body.email ?? ""));
+      const recoveryVerifier = body.recoveryVerifier;
+      const newSalt = body.newSalt;
+      const newKdfIterations = Number(body.newKdfIterations);
+      const newAuthVerifier = body.newAuthVerifier;
+      const vault = body.vault as { iv?: unknown; ciphertext?: unknown } | undefined;
+      if (!isValidEmail(email) || typeof recoveryVerifier !== "string") {
+        return json({ error: "Recovery failed" }, 400);
+      }
+      if (!(await ctx.store.hitRateLimit(`${ctx.clientIp}:recover:${email}`, 8, 15 * 60 * 1000))) {
+        return json({ error: "Too many attempts. Try again later." }, 429);
+      }
+      if (
+        !isBase64(newSalt) ||
+        !isBase64(newAuthVerifier) ||
+        !isBase64(vault?.iv) ||
+        !isBase64(vault?.ciphertext)
+      ) {
+        return json({ error: "Recovery payload is invalid" }, 400);
+      }
+      if (!Number.isInteger(newKdfIterations) || newKdfIterations < MIN_KDF_ITERATIONS) {
+        return json({ error: "KDF parameters are too weak" }, 400);
+      }
+      const user = await ctx.store.getUserByEmail(email);
+      const dummyHash = await hashSecret("dummy-recovery-verifier", ctx.pepper);
+      const ok = user?.recovery_auth_hash
+        ? await verifySecret(recoveryVerifier, user.recovery_auth_hash, ctx.pepper)
+        : await verifySecret(recoveryVerifier, dummyHash, ctx.pepper);
+      if (!user || !ok) {
+        return json({ error: "Recovery failed" }, 401);
+      }
+      const currentVault = await ctx.store.getVault(user.id);
+      const updatedAt = nowIso();
+      const nextRevision = (currentVault?.revision ?? 0) + 1;
+      if (currentVault) {
+        const updated = await ctx.store.updateVaultIfRevision(
+          user.id,
+          vault.ciphertext,
+          vault.iv,
+          currentVault.revision,
+          nextRevision,
+          updatedAt,
+        );
+        if (!updated) {
+          return json({ error: "Vault was updated on another device" }, 409);
+        }
+      } else {
+        await ctx.store.insertVault({
+          user_id: user.id,
+          ciphertext: vault.ciphertext,
+          iv: vault.iv,
+          revision: nextRevision,
+          updated_at: updatedAt,
+        });
+      }
+      await ctx.store.updateUserAuth(
+        user.id,
+        newSalt,
+        newKdfIterations,
+        await hashSecret(newAuthVerifier, ctx.pepper),
+      );
+      await ctx.store.deleteUserSessions(user.id);
+      const token = await issueSession(ctx.store, ctx.pepper, user.id);
+      return json({
+        token,
+        email: user.email,
+        salt: newSalt,
+        kdfIterations: newKdfIterations,
+        vault: {
+          ciphertext: vault.ciphertext,
+          iv: vault.iv,
+          revision: nextRevision,
+          updatedAt,
+        },
+      });
+    }
+
     if (method === "POST" && path === "/api/auth/prelogin") {
       const body = await readJson(request);
       const email = normalizeEmail(String(body.email ?? ""));
@@ -180,6 +290,12 @@ export async function handleApi(request: Request, ctx: ApiContext): Promise<Resp
         kdf_iterations: kdfIterations,
         auth_hash: await hashSecret(authVerifier, ctx.pepper),
         created_at: createdAt,
+        recovery_salt: null,
+        recovery_iterations: null,
+        recovery_auth_hash: null,
+        recovery_iv: null,
+        recovery_ciphertext: null,
+        recovery_updated_at: null,
       });
       await ctx.store.insertVault({
         user_id: userId,
@@ -392,6 +508,36 @@ export async function handleApi(request: Request, ctx: ApiContext): Promise<Resp
           updatedAt,
         },
       });
+    }
+
+    if (method === "POST" && path === "/api/account/recovery") {
+      const user = await requireUser(request, ctx.store, ctx.pepper);
+      if (user instanceof Response) return user;
+      const body = await readJson(request);
+      const salt = body.salt;
+      const kdfIterations = Number(body.kdfIterations);
+      const authVerifier = body.authVerifier;
+      const vault = body.vault as { iv?: unknown; ciphertext?: unknown } | undefined;
+      if (
+        !isBase64(salt) ||
+        !isBase64(authVerifier) ||
+        !isBase64(vault?.iv) ||
+        !isBase64(vault?.ciphertext)
+      ) {
+        return json({ error: "Recovery payload is invalid" }, 400);
+      }
+      if (!Number.isInteger(kdfIterations) || kdfIterations < MIN_KDF_ITERATIONS) {
+        return json({ error: "KDF parameters are too weak" }, 400);
+      }
+      await ctx.store.updateUserRecovery(user.id, {
+        salt,
+        iterations: kdfIterations,
+        authHash: await hashSecret(authVerifier, ctx.pepper),
+        iv: vault.iv,
+        ciphertext: vault.ciphertext,
+        updatedAt: nowIso(),
+      });
+      return json({ ok: true });
     }
 
     return json({ error: "Not found" }, 404);

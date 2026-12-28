@@ -1,6 +1,11 @@
 export const KDF_ITERATIONS = 600_000;
-export const VAULT_FORMAT_VERSION = 1;
+export const VAULT_FORMAT_VERSION = 2;
 export const BACKUP_FORMAT = "lockwell-backup";
+export const RECOVERY_KIT_FORMAT = "lockwell-recovery-kit";
+export const HISTORY_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+export const TRASH_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+export const MAX_HISTORY_ENTRIES = 40;
+export const MAX_PASSWORD_HISTORY = 20;
 
 export type ThemePreference = "light" | "dark" | "system";
 export type ItemType = "login" | "note";
@@ -9,6 +14,12 @@ export interface VaultSettings {
   autoLockMinutes: number;
   clipboardClearSeconds: number;
   theme: ThemePreference;
+  lockOnHide: boolean;
+}
+
+export interface PasswordHistoryEntry {
+  password: string;
+  changedAt: string;
 }
 
 export interface LoginItem {
@@ -23,6 +34,7 @@ export interface LoginItem {
   tags: string[];
   favorite: boolean;
   notes: string;
+  passwordHistory: PasswordHistoryEntry[];
   createdAt: string;
   updatedAt: string;
 }
@@ -41,9 +53,24 @@ export interface SecureNote {
 
 export type VaultItem = LoginItem | SecureNote;
 
+export interface TrashEntry {
+  item: VaultItem;
+  deletedAt: string;
+}
+
+export interface VaultSnapshot {
+  id: string;
+  savedAt: string;
+  label: string;
+  items: VaultItem[];
+  trash: TrashEntry[];
+}
+
 export interface VaultData {
   version: number;
   items: VaultItem[];
+  trash: TrashEntry[];
+  history: VaultSnapshot[];
   settings: VaultSettings;
 }
 
@@ -68,6 +95,20 @@ export interface EncryptedBackup {
     ciphertext: string;
   };
   exportedAt: string;
+}
+
+export interface RecoveryKit {
+  format: typeof RECOVERY_KIT_FORMAT;
+  version: number;
+  email: string;
+  createdAt: string;
+  kdf: KdfParams;
+  cipher: {
+    name: "AES-256-GCM";
+    iv: string;
+    ciphertext: string;
+  };
+  recoveryKey: string;
 }
 
 export interface RemoteVault extends EncryptedBlob {
@@ -96,6 +137,7 @@ export const DEFAULT_SETTINGS: VaultSettings = {
   autoLockMinutes: 5,
   clipboardClearSeconds: 30,
   theme: "system",
+  lockOnHide: true,
 };
 
 export const DEFAULT_CATEGORIES = [
@@ -111,6 +153,8 @@ export function emptyVault(): VaultData {
   return {
     version: VAULT_FORMAT_VERSION,
     items: [],
+    trash: [],
+    history: [],
     settings: { ...DEFAULT_SETTINGS },
   };
 }

@@ -269,6 +269,9 @@ label.row input[type="checkbox"] {
   padding: 12px;
 }
 .item-card.active { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.trash-card { grid-template-columns: 42px 1fr; align-items: start; }
+.trash-actions { margin-top: 10px; }
+.trash-actions .btn { white-space: nowrap; }
 .avatar {
   width: 42px;
   height: 42px;

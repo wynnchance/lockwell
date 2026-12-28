@@ -29,12 +29,17 @@ function requestToPromise<T>(request: IDBRequest<T>): Promise<T> {
   });
 }
 
+function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
 export async function saveAccount(record: AccountRecord): Promise<void> {
   const db = await openDb();
   try {
     const tx = db.transaction([STORE, META], "readwrite");
-    tx.objectStore(STORE).put(record);
-    tx.objectStore(META).put(record.email, "activeEmail");
+    const stored = { ...record, email: normalizeEmail(record.email) };
+    tx.objectStore(STORE).put(stored);
+    tx.objectStore(META).put(stored.email, "activeEmail");
     await new Promise<void>((resolve, reject) => {
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error ?? new Error("Failed to save account"));
@@ -49,7 +54,7 @@ export async function loadAccount(email: string): Promise<AccountRecord | null> 
   try {
     const tx = db.transaction(STORE, "readonly");
     const record = await requestToPromise(
-      tx.objectStore(STORE).get(email.toLowerCase()) as IDBRequest<AccountRecord | undefined>,
+      tx.objectStore(STORE).get(normalizeEmail(email)) as IDBRequest<AccountRecord | undefined>,
     );
     return record ?? null;
   } finally {
@@ -82,6 +87,28 @@ export async function clearActiveSession(): Promise<void> {
     return;
   }
   await saveAccount({ ...account, sessionToken: null });
+}
+
+export async function deactivateActiveAccount(): Promise<void> {
+  const account = await loadActiveAccount();
+  const db = await openDb();
+  try {
+    const tx = db.transaction([STORE, META], "readwrite");
+    if (account) {
+      tx.objectStore(STORE).put({
+        ...account,
+        email: normalizeEmail(account.email),
+        sessionToken: null,
+      });
+    }
+    tx.objectStore(META).delete("activeEmail");
+    await new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error("Failed to switch accounts"));
+    });
+  } finally {
+    db.close();
+  }
 }
 
 export async function forgetDevice(): Promise<void> {

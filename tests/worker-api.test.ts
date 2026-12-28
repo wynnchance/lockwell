@@ -3,6 +3,7 @@ import { handleApi } from "../server/api.ts";
 import { D1Store, type D1Like } from "../server/d1Store.ts";
 import { SCHEMA_SQL } from "../server/store.ts";
 import { deriveSecrets, encryptVault, generateSalt } from "../src/lib/crypto.ts";
+import { createRecoveryKit } from "../src/lib/recovery.ts";
 import { bytesToBase64 } from "../src/lib/encoding.ts";
 import { emptyVault, KDF_ITERATIONS } from "../src/lib/types.ts";
 import { createLogin } from "../src/lib/vault.ts";
@@ -115,6 +116,53 @@ describe("Worker D1 API", () => {
     expect(dump).not.toContain("plain-password-should-never-leak");
     expect(dump).not.toContain("secret-user");
     expect(dump).not.toContain("Bank");
+    sqlite.close();
+  });
+
+  it("keeps recovery material encrypted in D1", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    sqlite.exec(SCHEMA_SQL);
+    const store = new D1Store(new MemoryD1(sqlite));
+    const email = "d1-recover@example.com";
+    const password = "correct-horse-battery";
+    const salt = generateSalt();
+    const secrets = await deriveSecrets(password, salt, KDF_ITERATIONS);
+    const vault = emptyVault();
+    vault.items.push(
+      createLogin({
+        title: "Bank",
+        username: "secret-user",
+        password: "plain-password-should-never-leak",
+        url: "https://bank.example",
+      }),
+    );
+    const blob = await encryptVault(secrets.encryptionKey, vault);
+    const registered = await call(store, "/api/auth/register", {
+      method: "POST",
+      body: JSON.stringify({
+        email,
+        salt: bytesToBase64(salt),
+        kdfIterations: KDF_ITERATIONS,
+        authVerifier: secrets.authVerifier,
+        vault: blob,
+      }),
+    });
+    const kit = await createRecoveryKit(email, vault);
+    const saved = await call(store, "/api/account/recovery", {
+      method: "POST",
+      token: registered.payload.token,
+      body: JSON.stringify({
+        salt: bytesToBase64(kit.salt),
+        kdfIterations: KDF_ITERATIONS,
+        authVerifier: kit.secrets.authVerifier,
+        vault: { iv: kit.kit.cipher.iv, ciphertext: kit.kit.cipher.ciphertext },
+      }),
+    });
+    expect(saved.response.status).toBe(200);
+    const dump = JSON.stringify(sqlite.prepare("SELECT * FROM users").all());
+    expect(dump).not.toContain(kit.kit.recoveryKey);
+    expect(dump).not.toContain("plain-password-should-never-leak");
+    expect(dump).not.toContain(password);
     sqlite.close();
   });
 });

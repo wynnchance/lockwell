@@ -5,6 +5,21 @@ export interface UserRow {
   kdf_iterations: number;
   auth_hash: string;
   created_at: string;
+  recovery_salt: string | null;
+  recovery_iterations: number | null;
+  recovery_auth_hash: string | null;
+  recovery_iv: string | null;
+  recovery_ciphertext: string | null;
+  recovery_updated_at: string | null;
+}
+
+export interface RecoveryEnvelope {
+  salt: string;
+  iterations: number;
+  authHash: string;
+  iv: string;
+  ciphertext: string;
+  updatedAt: string;
 }
 
 export interface VaultRow {
@@ -32,6 +47,7 @@ export interface LockwellStore {
     iterations: number,
     authHash: string,
   ): Promise<void>;
+  updateUserRecovery(userId: string, recovery: RecoveryEnvelope): Promise<void>;
   getVault(userId: string): Promise<VaultRow | null>;
   insertVault(vault: VaultRow): Promise<void>;
   updateVaultIfRevision(
@@ -56,7 +72,13 @@ CREATE TABLE IF NOT EXISTS users (
   salt TEXT NOT NULL,
   kdf_iterations INTEGER NOT NULL,
   auth_hash TEXT NOT NULL,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  recovery_salt TEXT,
+  recovery_iterations INTEGER,
+  recovery_auth_hash TEXT,
+  recovery_iv TEXT,
+  recovery_ciphertext TEXT,
+  recovery_updated_at TEXT
 );
 CREATE TABLE IF NOT EXISTS vaults (
   user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,

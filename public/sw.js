@@ -1,4 +1,4 @@
-const CACHE = "lockwell-shell-v4";
+const CACHE = "lockwell-shell-v5";
 const SHELL = [
   "/",
   "/index.html",

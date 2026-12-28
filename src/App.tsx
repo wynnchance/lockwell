@@ -1,24 +1,32 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { GeneratorModal } from "./components/GeneratorModal";
+import { HistoryModal } from "./components/HistoryModal";
 import { InstallModal } from "./components/InstallModal";
 import { ItemEditor } from "./components/ItemEditor";
 import { SettingsModal } from "./components/SettingsModal";
 import { TotpBadge } from "./components/TotpBadge";
 import {
   LoginView,
+  RecoverView,
   RegisterView,
+  RestoreBackupView,
   UnlockView,
   WelcomeView,
 } from "./components/AuthViews";
 import {
   changeRemotePassword,
+  isAuthError,
   loginAccount,
   logoutAccount,
   prelogin,
+  recoverAccount,
+  recoveryPrelogin,
   registerAccount,
+  saveRecoveryEnvelope,
 } from "./lib/api";
 import { copySecret } from "./lib/clipboard";
 import {
+  assertEncryptedBackup,
   createEncryptedBackup,
   decryptVault,
   encryptVault,
@@ -27,17 +35,28 @@ import {
 } from "./lib/crypto";
 import { base64ToBytes, bytesToBase64 } from "./lib/encoding";
 import {
-  clearActiveSession,
+  deactivateActiveAccount,
   forgetDevice,
+  loadAccount,
   loadActiveAccount,
   saveAccount,
 } from "./lib/idb";
+import { decideLoginVault } from "./lib/loginReconcile";
+import {
+  assertRecoveryKit,
+  createRecoveryKit,
+  deriveRecoverySecrets,
+  openRecoveryBlob,
+  openRecoveryKit,
+  recoveryKitPrintHtml,
+} from "./lib/recovery";
 import { deriveSecretsOffMainThread, terminateKdfWorker } from "./lib/sessionCrypto";
 import {
   encryptAndCache,
   resolveConflictKeepLocal,
   resolveConflictKeepRemote,
-  syncAccount,
+  runExclusive,
+  syncAccountUnlocked,
 } from "./lib/syncEngine";
 import { applyTheme, loadThemePreference, saveThemePreference } from "./lib/theme";
 import {
@@ -55,16 +74,30 @@ import {
   deleteItem,
   filterItems,
   normalizeVault,
+  prepareVaultSave,
+  purgeTrashItem,
+  restoreSnapshot,
+  restoreTrashItem,
   safeHttpUrl,
   toggleFavorite,
   upsertItem,
   type VaultFilter,
 } from "./lib/vault";
 
-type Screen = "boot" | "welcome" | "login" | "register" | "unlock" | "vault";
+type Screen = "boot" | "welcome" | "login" | "register" | "unlock" | "recover" | "restore" | "vault";
 
 function downloadJson(filename: string, data: unknown) {
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+function downloadText(filename: string, text: string, type: string) {
+  const blob = new Blob([text], { type });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
@@ -88,11 +121,21 @@ export function App() {
   const [showGenerator, setShowGenerator] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showInstall, setShowInstall] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
   const [conflict, setConflict] = useState<RemoteVault | null>(null);
+  const [loginConflict, setLoginConflict] = useState<{
+    local: AccountRecord;
+    remote: AccountRecord;
+    vault: VaultData;
+    remoteVault: VaultData;
+  } | null>(null);
   const [offline, setOffline] = useState(!navigator.onLine);
+  const [needsReauth, setNeedsReauth] = useState(false);
+  const [reauthPassword, setReauthPassword] = useState("");
   const [toast, setToast] = useState("");
   const [revealPassword, setRevealPassword] = useState(false);
   const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
+  const [pendingImport, setPendingImport] = useState<VaultData | null>(null);
   const lastActivity = useRef(Date.now());
   const vaultRef = useRef<VaultData | null>(null);
   const keyRef = useRef<CryptoKey | null>(null);
@@ -102,6 +145,10 @@ export function App() {
   keyRef.current = encryptionKey;
   accountRef.current = account;
 
+  const markActive = useCallback(() => {
+    lastActivity.current = Date.now();
+  }, []);
+
   const lock = useCallback(() => {
     setVault(null);
     setEncryptionKey(null);
@@ -110,7 +157,9 @@ export function App() {
     setEditorItem(undefined);
     setShowGenerator(false);
     setShowSettings(false);
+    setShowHistory(false);
     setRevealPassword(false);
+    setNeedsReauth(false);
     terminateKdfWorker();
     if (accountRef.current) {
       setScreen("unlock");
@@ -120,6 +169,18 @@ export function App() {
   const showToast = useCallback((message: string) => {
     setToast(message);
     window.setTimeout(() => setToast(""), 2200);
+  }, []);
+
+  const handleAuthExpired = useCallback(async () => {
+    const current = accountRef.current;
+    if (current) {
+      const next = { ...current, sessionToken: null };
+      await saveAccount(next);
+      accountRef.current = next;
+      setAccount(next);
+    }
+    setOffline(false);
+    setNeedsReauth(true);
   }, []);
 
   useEffect(() => {
@@ -174,57 +235,92 @@ export function App() {
         lock();
       }
     }, 4000);
+    const onHide = () => {
+      if (vaultRef.current?.settings.lockOnHide && document.visibilityState === "hidden") {
+        lock();
+      }
+    };
+    const onPageHide = () => {
+      if (vaultRef.current?.settings.lockOnHide) {
+        lock();
+      }
+    };
+    document.addEventListener("visibilitychange", onHide);
+    window.addEventListener("pagehide", onPageHide);
     return () => {
       events.forEach((event) => window.removeEventListener(event, bump));
       window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onHide);
+      window.removeEventListener("pagehide", onPageHide);
     };
   }, [lock, screen, vault]);
 
-  const persistVault = useCallback(
-    async (nextVault: VaultData) => {
-      const key = keyRef.current;
-      const currentAccount = accountRef.current;
-      if (!key || !currentAccount) {
-        throw new Error("Vault is locked");
-      }
-      setVault(nextVault);
-      const cached = await encryptAndCache(currentAccount, key, nextVault);
-      setAccount(cached);
-      const outcome = await syncAccount(cached);
-      setAccount(outcome.account);
-      setOffline(outcome.offline);
-      if (outcome.conflict) {
-        setConflict(outcome.conflict);
-      }
-    },
-    [],
-  );
-
-  const refreshFromCloud = useCallback(async () => {
-    const currentAccount = accountRef.current;
-    const key = keyRef.current;
-    if (!currentAccount || !key) {
-      return;
-    }
-    try {
-      const outcome = await syncAccount(currentAccount);
+  const applyOutcome = useCallback(
+    async (outcome: Awaited<ReturnType<typeof syncAccountUnlocked>>) => {
+      accountRef.current = outcome.account;
       setAccount(outcome.account);
       setOffline(outcome.offline);
       if (outcome.conflict) {
         setConflict(outcome.conflict);
         return;
       }
-      if (
-        outcome.account.vault.ciphertext !== currentAccount.vault.ciphertext ||
-        outcome.account.revision !== currentAccount.revision
-      ) {
-        const decrypted = normalizeVault(await decryptVault(key, outcome.account.vault));
-        setVault(decrypted);
+      if (outcome.vault) {
+        vaultRef.current = outcome.vault;
+        setVault(outcome.vault);
       }
-    } catch {
-      setOffline(true);
-    }
-  }, []);
+    },
+    [],
+  );
+
+  const persistVault = useCallback(
+    async (mutate: (current: VaultData) => VaultData) => {
+      await runExclusive(async () => {
+        const key = keyRef.current;
+        const currentAccount = accountRef.current;
+        const currentVault = vaultRef.current;
+        if (!key || !currentAccount || !currentVault) {
+          throw new Error("Vault is locked");
+        }
+        const nextVault = prepareVaultSave(currentVault, mutate(currentVault));
+        vaultRef.current = nextVault;
+        setVault(nextVault);
+        const cached = await encryptAndCache(currentAccount, key, nextVault);
+        accountRef.current = cached;
+        setAccount(cached);
+        try {
+          const outcome = await syncAccountUnlocked(cached, key);
+          await applyOutcome(outcome);
+        } catch (err) {
+          if (isAuthError(err)) {
+            await handleAuthExpired();
+            return;
+          }
+          setOffline(true);
+        }
+      });
+    },
+    [applyOutcome, handleAuthExpired],
+  );
+
+  const refreshFromCloud = useCallback(async () => {
+    await runExclusive(async () => {
+      const currentAccount = accountRef.current;
+      const key = keyRef.current;
+      if (!currentAccount || !key || needsReauth) {
+        return;
+      }
+      try {
+        const outcome = await syncAccountUnlocked(currentAccount, key);
+        await applyOutcome(outcome);
+      } catch (err) {
+        if (isAuthError(err)) {
+          await handleAuthExpired();
+          return;
+        }
+        setOffline(true);
+      }
+    });
+  }, [applyOutcome, handleAuthExpired, needsReauth]);
 
   useEffect(() => {
     if (screen !== "vault") {
@@ -243,6 +339,32 @@ export function App() {
       window.clearInterval(timer);
     };
   }, [refreshFromCloud, screen]);
+
+  async function finishOpenVault(
+    record: AccountRecord,
+    key: CryptoKey,
+    verifier: string,
+    vaultData: VaultData,
+  ) {
+    await saveAccount(record);
+    setAccount(record);
+    setEncryptionKey(key);
+    setAuthVerifier(verifier);
+    const nextVault = pendingImport
+      ? prepareVaultSave(vaultData, { ...pendingImport, settings: vaultData.settings })
+      : vaultData;
+    setVault(nextVault);
+    vaultRef.current = nextVault;
+    setPendingImport(null);
+    setNeedsReauth(false);
+    markActive();
+    setScreen("vault");
+    if (pendingImport) {
+      accountRef.current = record;
+      keyRef.current = key;
+      await persistVault(() => nextVault);
+    }
+  }
 
   async function handleRegister(email: string, password: string) {
     setBusy(true);
@@ -270,12 +392,7 @@ export function App() {
         pendingSync: false,
         lastSyncedAt: new Date().toISOString(),
       };
-      await saveAccount(record);
-      setAccount(record);
-      setEncryptionKey(secrets.encryptionKey);
-      setAuthVerifier(secrets.authVerifier);
-      setVault(vaultData);
-      setScreen("vault");
+      await finishOpenVault(record, secrets.encryptionKey, secrets.authVerifier, vaultData);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to create vault");
     } finally {
@@ -297,10 +414,8 @@ export function App() {
         email,
         authVerifier: secrets.authVerifier,
       });
-      const vaultData = normalizeVault(
-        await decryptVault(secrets.encryptionKey, result.vault),
-      );
-      const record: AccountRecord = {
+      const remoteVault = normalizeVault(await decryptVault(secrets.encryptionKey, result.vault));
+      const remoteRecord: AccountRecord = {
         email: result.email,
         salt: result.salt,
         kdfIterations: result.kdfIterations,
@@ -311,12 +426,42 @@ export function App() {
         pendingSync: false,
         lastSyncedAt: new Date().toISOString(),
       };
-      await saveAccount(record);
-      setAccount(record);
-      setEncryptionKey(secrets.encryptionKey);
-      setAuthVerifier(secrets.authVerifier);
-      setVault(vaultData);
-      setScreen("vault");
+      const local = await loadAccount(result.email);
+      let localVault: VaultData | null = null;
+      if (local?.pendingSync) {
+        try {
+          localVault = normalizeVault(await decryptVault(secrets.encryptionKey, local.vault));
+        } catch {
+          localVault = null;
+        }
+      }
+      const decision = localVault ? decideLoginVault(local, result.vault) : { action: "use-remote" as const };
+      if (decision.action === "conflict" && local && localVault) {
+        setLoginConflict({
+          local: { ...local, sessionToken: result.token, salt: result.salt, kdfIterations: result.kdfIterations },
+          remote: remoteRecord,
+          vault: localVault,
+          remoteVault,
+        });
+        setEncryptionKey(secrets.encryptionKey);
+        setAuthVerifier(secrets.authVerifier);
+        return;
+      }
+      if (decision.action === "keep-local-and-push" && local && localVault) {
+        const record: AccountRecord = {
+          ...local,
+          salt: result.salt,
+          kdfIterations: result.kdfIterations,
+          sessionToken: result.token,
+          pendingSync: true,
+        };
+        await finishOpenVault(record, secrets.encryptionKey, secrets.authVerifier, localVault);
+        accountRef.current = record;
+        keyRef.current = secrets.encryptionKey;
+        await persistVault(() => localVault);
+        return;
+      }
+      await finishOpenVault(remoteRecord, secrets.encryptionKey, secrets.authVerifier, remoteVault);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to sign in");
     } finally {
@@ -335,16 +480,52 @@ export function App() {
         account.kdfIterations,
       );
       const vaultData = normalizeVault(await decryptVault(secrets.encryptionKey, account.vault));
-      setEncryptionKey(secrets.encryptionKey);
-      setAuthVerifier(secrets.authVerifier);
-      setVault(vaultData);
-      setScreen("vault");
-      lastActivity.current = Date.now();
+      await finishOpenVault(account, secrets.encryptionKey, secrets.authVerifier, vaultData);
     } catch {
       setError("Unable to unlock. Check the master password.");
     } finally {
       setBusy(false);
     }
+  }
+
+  async function handleReauth() {
+    if (!account) return;
+    setBusy(true);
+    setError("");
+    try {
+      const secrets = await deriveSecretsOffMainThread(
+        reauthPassword,
+        base64ToBytes(account.salt),
+        account.kdfIterations,
+      );
+      if (authVerifier && secrets.authVerifier !== authVerifier) {
+        throw new Error("Master password is incorrect");
+      }
+      const result = await loginAccount({
+        email: account.email,
+        authVerifier: secrets.authVerifier,
+      });
+      const next = { ...account, sessionToken: result.token };
+      await saveAccount(next);
+      setAccount(next);
+      accountRef.current = next;
+      setNeedsReauth(false);
+      setReauthPassword("");
+      markActive();
+      await refreshFromCloud();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to sign in again");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function switchAccount() {
+    await deactivateActiveAccount();
+    lock();
+    setAccount(null);
+    setVault(null);
+    setScreen("welcome");
   }
 
   async function copyValue(label: string, value: string) {
@@ -358,7 +539,7 @@ export function App() {
   }
 
   const visibleItems = useMemo(
-    () => (vault ? filterItems(vault.items, query, filter) : []),
+    () => (vault && filter !== "trash" ? filterItems(vault.items, query, filter) : []),
     [filter, query, vault],
   );
   const selected = vault?.items.find((item) => item.id === selectedId) ?? null;
@@ -384,6 +565,14 @@ export function App() {
           setError("");
           setScreen("register");
         }}
+        onRecover={() => {
+          setError("");
+          setScreen("recover");
+        }}
+        onRestoreBackup={() => {
+          setError("");
+          setScreen("restore");
+        }}
       />
     );
   }
@@ -401,11 +590,174 @@ export function App() {
 
   if (screen === "login") {
     return (
-      <LoginView
+      <>
+        <LoginView
+          busy={busy}
+          error={error}
+          onBack={() => setScreen("welcome")}
+          onSubmit={(email, password) => void handleLogin(email, password)}
+        />
+        {loginConflict ? (
+          <div className="modal-backdrop">
+            <div className="modal stack">
+              <h2 style={{ margin: 0, fontFamily: "var(--serif)" }}>Unsynced changes on this device</h2>
+              <p>
+                This device has encrypted edits that never reached the server, and the cloud copy also
+                changed. Choose which copy to keep. The other copy will not be discarded until you
+                choose.
+              </p>
+              <button
+                className="btn btn-primary"
+                type="button"
+                onClick={() => {
+                  void (async () => {
+                    if (!encryptionKey || !authVerifier) return;
+                    const record = { ...loginConflict.local, pendingSync: true };
+                    setLoginConflict(null);
+                    await finishOpenVault(record, encryptionKey, authVerifier, loginConflict.vault);
+                    accountRef.current = record;
+                    keyRef.current = encryptionKey;
+                    await persistVault(() => loginConflict.vault);
+                  })();
+                }}
+              >
+                Keep this device
+              </button>
+              <button
+                className="btn"
+                type="button"
+                onClick={() => {
+                  void (async () => {
+                    if (!encryptionKey || !authVerifier) return;
+                    const remote = loginConflict.remote;
+                    const remoteVault = loginConflict.remoteVault;
+                    setLoginConflict(null);
+                    await finishOpenVault(remote, encryptionKey, authVerifier, remoteVault);
+                  })();
+                }}
+              >
+                Keep cloud copy
+              </button>
+            </div>
+          </div>
+        ) : null}
+      </>
+    );
+  }
+
+  if (screen === "recover") {
+    return (
+      <RecoverView
         busy={busy}
         error={error}
         onBack={() => setScreen("welcome")}
-        onSubmit={(email, password) => void handleLogin(email, password)}
+        onSubmit={(input) => {
+          void (async () => {
+            setBusy(true);
+            setError("");
+            try {
+              let recovered: VaultData;
+              let recoveryKey = input.recoveryKey;
+              let recoverySalt = "";
+              let recoveryIterations = KDF_ITERATIONS;
+              if (input.kitFile) {
+                const kit = assertRecoveryKit(JSON.parse(await input.kitFile.text()) as unknown);
+                recoveryKey = recoveryKey || kit.recoveryKey;
+                recoverySalt = kit.kdf.salt;
+                recoveryIterations = kit.kdf.iterations;
+                recovered = normalizeVault(await openRecoveryKit(kit, recoveryKey));
+              } else {
+                const params = await recoveryPrelogin(input.email);
+                if (!params.enabled || !params.salt || !params.vault || !params.kdfIterations) {
+                  throw new Error("No recovery kit is stored for this account. Use the downloaded kit file.");
+                }
+                recoverySalt = params.salt;
+                recoveryIterations = params.kdfIterations;
+                recovered = normalizeVault(
+                  (await openRecoveryBlob(recoveryKey, params.salt, params.kdfIterations, params.vault)).vault,
+                );
+              }
+              const recoverySecrets = await deriveRecoverySecrets(
+                recoveryKey,
+                base64ToBytes(recoverySalt),
+                recoveryIterations,
+              );
+              const salt = generateSalt();
+              const secrets = await deriveSecretsOffMainThread(input.newPassword, salt, KDF_ITERATIONS);
+              const blob = await encryptVault(secrets.encryptionKey, recovered);
+              try {
+                const result = await recoverAccount({
+                  email: input.email,
+                  recoveryVerifier: recoverySecrets.authVerifier,
+                  newSalt: bytesToBase64(salt),
+                  newKdfIterations: KDF_ITERATIONS,
+                  newAuthVerifier: secrets.authVerifier,
+                  vault: blob,
+                });
+                const record: AccountRecord = {
+                  email: result.email,
+                  salt: result.salt,
+                  kdfIterations: result.kdfIterations,
+                  vault: { iv: result.vault.iv, ciphertext: result.vault.ciphertext },
+                  revision: result.vault.revision,
+                  updatedAt: result.vault.updatedAt,
+                  sessionToken: result.token,
+                  pendingSync: false,
+                  lastSyncedAt: new Date().toISOString(),
+                };
+                await finishOpenVault(record, secrets.encryptionKey, secrets.authVerifier, recovered);
+              } catch (recoverError) {
+                if (!input.kitFile) {
+                  throw recoverError;
+                }
+                const record: AccountRecord = {
+                  email: input.email.trim().toLowerCase(),
+                  salt: bytesToBase64(salt),
+                  kdfIterations: KDF_ITERATIONS,
+                  vault: blob,
+                  revision: 1,
+                  updatedAt: new Date().toISOString(),
+                  sessionToken: null,
+                  pendingSync: true,
+                  lastSyncedAt: null,
+                };
+                await finishOpenVault(record, secrets.encryptionKey, secrets.authVerifier, recovered);
+                setNeedsReauth(true);
+              }
+            } catch (err) {
+              setError(err instanceof Error ? err.message : "Unable to recover vault");
+            } finally {
+              setBusy(false);
+            }
+          })();
+        }}
+      />
+    );
+  }
+
+  if (screen === "restore") {
+    return (
+      <RestoreBackupView
+        busy={busy}
+        error={error}
+        onBack={() => setScreen("welcome")}
+        onSubmit={(file, password) => {
+          void (async () => {
+            setBusy(true);
+            setError("");
+            try {
+              const parsed = assertEncryptedBackup(JSON.parse(await file.text()) as unknown);
+              const imported = normalizeVault(await openEncryptedBackup(password, parsed));
+              setPendingImport(imported);
+              setScreen("login");
+              setError("Backup decrypted. Sign in to save it into your vault.");
+            } catch (err) {
+              setError(err instanceof Error ? err.message : "Unable to restore backup");
+            } finally {
+              setBusy(false);
+            }
+          })();
+        }}
       />
     );
   }
@@ -419,9 +771,7 @@ export function App() {
         offline={offline}
         onUnlock={(password) => void handleUnlock(password)}
         onSwitchAccount={() => {
-          void clearActiveSession();
-          setAccount(null);
-          setScreen("welcome");
+          void switchAccount();
         }}
       />
     );
@@ -453,18 +803,20 @@ export function App() {
             aria-label="Search vault"
           />
         </div>
-        <span className={`sync-pill ${conflict ? "conflict" : offline ? "offline" : ""}`}>
+        <span className={`sync-pill ${conflict ? "conflict" : needsReauth ? "conflict" : offline ? "offline" : ""}`}>
           <span className="desktop-only">
             {conflict
               ? "Sync conflict"
-              : offline
-                ? "Offline · encrypted cache"
-                : account.pendingSync
-                  ? "Encrypted locally · syncing"
-                  : "Encrypted locally · synced"}
+              : needsReauth
+                ? "Sign in again to sync"
+                : offline
+                  ? "Offline · encrypted cache"
+                  : account.pendingSync
+                    ? "Encrypted locally · syncing"
+                    : "Encrypted locally · synced"}
           </span>
           <span className="mobile-only">
-            {conflict ? "Conflict" : offline ? "Offline" : account.pendingSync ? "Syncing" : "Encrypted"}
+            {conflict ? "Conflict" : needsReauth ? "Sign in" : offline ? "Offline" : account.pendingSync ? "Syncing" : "Encrypted"}
           </span>
         </span>
         <button className="btn desktop-only" type="button" onClick={() => setEditorItem(null)}>
@@ -497,6 +849,12 @@ export function App() {
         <button className={`nav-btn ${filter === "note" ? "active" : ""}`} onClick={() => setFilter("note")}>
           Secure notes
         </button>
+        <button className={`nav-btn ${filter === "trash" ? "active" : ""}`} onClick={() => setFilter("trash")}>
+          Recycle bin
+        </button>
+        <button className="nav-btn" type="button" onClick={() => setShowHistory(true)}>
+          Version history
+        </button>
         <div className="tiny muted" style={{ padding: "8px 12px 0" }}>
           Categories
         </div>
@@ -516,19 +874,79 @@ export function App() {
       </aside>
 
       <section className="list-pane">
+        {needsReauth ? (
+          <div className="banner warn" style={{ margin: 12 }}>
+            Your sign-in session expired. The vault stays unlocked on this device. Sign in again to
+            resume sync.
+            <div className="row" style={{ marginTop: 8 }}>
+              <input
+                type="password"
+                value={reauthPassword}
+                onChange={(event) => setReauthPassword(event.target.value)}
+                placeholder="Master password"
+                aria-label="Master password to resume sync"
+              />
+              <button className="btn btn-primary" type="button" disabled={busy} onClick={() => void handleReauth()}>
+                Resume sync
+              </button>
+            </div>
+            {error ? <div className="tiny">{error}</div> : null}
+          </div>
+        ) : null}
         <div className="chip-row">
-          {(["all", "favorites", "login", "note"] as const).map((value) => (
+          {(["all", "favorites", "login", "note", "trash"] as const).map((value) => (
             <button
               key={value}
               className={`chip ${filter === value ? "active" : ""}`}
               onClick={() => setFilter(value)}
             >
-              {value === "all" ? "All" : value === "favorites" ? "Favorites" : value === "login" ? "Logins" : "Notes"}
+              {value === "all"
+                ? "All"
+                : value === "favorites"
+                  ? "Favorites"
+                  : value === "login"
+                    ? "Logins"
+                    : value === "note"
+                      ? "Notes"
+                      : "Trash"}
             </button>
           ))}
+          <button className="chip" type="button" onClick={() => setShowHistory(true)}>
+            History
+          </button>
         </div>
         <div className="item-list">
-          {visibleItems.length === 0 ? (
+          {filter === "trash" ? (
+            vault.trash.length === 0 ? (
+              <div className="empty">Recycle bin is empty. Deleted items stay here for 30 days.</div>
+            ) : (
+              vault.trash.map((entry) => (
+                <div key={entry.item.id} className="item-card trash-card">
+                  <div className="avatar">{entry.item.title.slice(0, 1).toUpperCase() || "?"}</div>
+                  <div>
+                    <h3>{entry.item.title}</h3>
+                    <p>Deleted {new Date(entry.deletedAt).toLocaleString()}</p>
+                    <div className="row wrap trash-actions">
+                      <button
+                        className="btn"
+                        type="button"
+                        onClick={() => void persistVault((current) => restoreTrashItem(current, entry.item.id))}
+                      >
+                        Restore
+                      </button>
+                      <button
+                        className="btn btn-danger"
+                        type="button"
+                        onClick={() => void persistVault((current) => purgeTrashItem(current, entry.item.id))}
+                      >
+                        Delete forever
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))
+            )
+          ) : visibleItems.length === 0 ? (
             <div className="empty">No items match this view. Add a login or secure note.</div>
           ) : (
             visibleItems.map((item) => (
@@ -570,7 +988,7 @@ export function App() {
                 <button
                   className="btn"
                   type="button"
-                  onClick={() => void persistVault(toggleFavorite(vault, selected.id))}
+                  onClick={() => void persistVault((current) => toggleFavorite(current, selected.id))}
                 >
                   {selected.favorite ? "Unfavorite" : "Favorite"}
                 </button>
@@ -619,6 +1037,23 @@ export function App() {
                     </button>
                   </div>
                 </div>
+                {selected.passwordHistory.length ? (
+                  <div className="stack">
+                    <div className="tiny muted">Previous passwords</div>
+                    {selected.passwordHistory.map((entry) => (
+                      <div key={`${entry.changedAt}-${entry.password}`} className="secret-row">
+                        <div className="mono">{revealPassword ? entry.password : "••••••••••••"}</div>
+                        <button
+                          className="btn"
+                          type="button"
+                          onClick={() => void copyValue("Previous password", entry.password)}
+                        >
+                          Copy
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
                 <TotpBadge secret={selected.totpSecret} onCopy={(code) => void copyValue("TOTP code", code)} />
                 {selected.notes ? (
                   <div className="stack">
@@ -640,8 +1075,8 @@ export function App() {
               className="btn btn-danger"
               type="button"
               onClick={() => {
-                if (window.confirm("Delete this item from the vault?")) {
-                  void persistVault(deleteItem(vault, selected.id));
+                if (window.confirm("Move this item to the recycle bin for 30 days?")) {
+                  void persistVault((current) => deleteItem(current, selected.id));
                   setSelectedId(null);
                 }
               }}
@@ -663,7 +1098,7 @@ export function App() {
           item={editorItem}
           onClose={() => setEditorItem(undefined)}
           onSave={(item) => {
-            void persistVault(upsertItem(vault, item));
+            void persistVault((current) => upsertItem(current, item));
             setSelectedId(item.id);
             setEditorItem(undefined);
           }}
@@ -671,6 +1106,17 @@ export function App() {
       ) : null}
 
       {showGenerator ? <GeneratorModal onClose={() => setShowGenerator(false)} /> : null}
+
+      {showHistory ? (
+        <HistoryModal
+          history={vault.history}
+          onClose={() => setShowHistory(false)}
+          onRestore={(snapshotId) => {
+            void persistVault((current) => restoreSnapshot(current, snapshotId));
+            setShowHistory(false);
+          }}
+        />
+      ) : null}
 
       {showSettings ? (
         <SettingsModal
@@ -680,7 +1126,7 @@ export function App() {
           onSaveSettings={(settings: VaultSettings) => {
             saveThemePreference(settings.theme);
             applyTheme(settings.theme);
-            void persistVault({ ...vault, settings });
+            void persistVault((current) => ({ ...current, settings }));
           }}
           onChangePassword={async (currentPassword, nextPassword) => {
             if (!account.sessionToken || !authVerifier) {
@@ -734,14 +1180,42 @@ export function App() {
             downloadJson(`lockwell-backup-${new Date().toISOString().slice(0, 10)}.json`, backup);
           }}
           onImport={async (file, password) => {
-            const parsed = JSON.parse(await file.text()) as unknown;
-            const imported = normalizeVault(
-              await openEncryptedBackup(password, parsed as never),
-            );
-            await persistVault({
+            const parsed = assertEncryptedBackup(JSON.parse(await file.text()) as unknown);
+            const imported = normalizeVault(await openEncryptedBackup(password, parsed));
+            await persistVault((current) => ({
               ...imported,
-              settings: { ...vault.settings, ...imported.settings },
-            });
+              settings: { ...current.settings, ...imported.settings },
+            }));
+          }}
+          onCreateRecoveryKit={async (password) => {
+            const check = await deriveSecretsOffMainThread(
+              password,
+              base64ToBytes(account.salt),
+              account.kdfIterations,
+            );
+            if (check.authVerifier !== authVerifier) {
+              throw new Error("Master password is incorrect");
+            }
+            const { kit, secrets, salt } = await createRecoveryKit(account.email, vault);
+            if (account.sessionToken) {
+              await saveRecoveryEnvelope(account.sessionToken, {
+                salt: bytesToBase64(salt),
+                kdfIterations: KDF_ITERATIONS,
+                authVerifier: secrets.authVerifier,
+                vault: { iv: kit.cipher.iv, ciphertext: kit.cipher.ciphertext },
+              });
+            }
+            downloadJson(`lockwell-recovery-kit-${new Date().toISOString().slice(0, 10)}.json`, kit);
+            downloadText(
+              `lockwell-recovery-kit-${new Date().toISOString().slice(0, 10)}.html`,
+              recoveryKitPrintHtml(kit),
+              "text/html",
+            );
+            const printed = window.open("", "_blank");
+            if (printed) {
+              printed.document.write(recoveryKitPrintHtml(kit));
+              printed.document.close();
+            }
           }}
           onInstall={() => {
             setShowSettings(false);
@@ -751,10 +1225,7 @@ export function App() {
             if (account.sessionToken) {
               void logoutAccount(account.sessionToken);
             }
-            void clearActiveSession();
-            lock();
-            setAccount(null);
-            setScreen("welcome");
+            void switchAccount();
           }}
           onForget={() => {
             if (window.confirm("Remove the cached encrypted vault from this device?")) {
@@ -791,8 +1262,9 @@ export function App() {
               type="button"
               onClick={() => {
                 void (async () => {
-                  const outcome = await resolveConflictKeepLocal(account, conflict);
-                  setAccount(outcome.account);
+                  if (!encryptionKey) return;
+                  const outcome = await resolveConflictKeepLocal(account, conflict, encryptionKey);
+                  await applyOutcome(outcome);
                   setConflict(outcome.conflict);
                 })();
               }}
@@ -805,10 +1277,8 @@ export function App() {
               onClick={() => {
                 void (async () => {
                   if (!encryptionKey) return;
-                  const next = await resolveConflictKeepRemote(account, conflict);
-                  const decrypted = normalizeVault(await decryptVault(encryptionKey, next.vault));
-                  setAccount(next);
-                  setVault(decrypted);
+                  const outcome = await resolveConflictKeepRemote(account, conflict, encryptionKey);
+                  await applyOutcome(outcome);
                   setConflict(null);
                 })();
               }}

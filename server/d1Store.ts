@@ -1,5 +1,6 @@
 import type {
   LockwellStore,
+  RecoveryEnvelope,
   SessionRow,
   UserRow,
   VaultRow,
@@ -52,6 +53,26 @@ export class D1Store implements LockwellStore {
     await this.db
       .prepare("UPDATE users SET salt = ?, kdf_iterations = ?, auth_hash = ? WHERE id = ?")
       .bind(salt, iterations, authHash, userId)
+      .run();
+  }
+
+  async updateUserRecovery(userId: string, recovery: RecoveryEnvelope): Promise<void> {
+    await this.db
+      .prepare(
+        `UPDATE users
+         SET recovery_salt = ?, recovery_iterations = ?, recovery_auth_hash = ?,
+             recovery_iv = ?, recovery_ciphertext = ?, recovery_updated_at = ?
+         WHERE id = ?`,
+      )
+      .bind(
+        recovery.salt,
+        recovery.iterations,
+        recovery.authHash,
+        recovery.iv,
+        recovery.ciphertext,
+        recovery.updatedAt,
+        userId,
+      )
       .run();
   }
 
