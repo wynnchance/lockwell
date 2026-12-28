@@ -1,3 +1,4 @@
+import { sessionAbortSignal } from "./sessionGuard";
 import type { EncryptedBlob, RemoteVault } from "./types";
 
 export class ApiError extends Error {
@@ -54,7 +55,11 @@ async function request<T>(
   if (options.token) {
     headers.set("Authorization", `Bearer ${options.token}`);
   }
-  const response = await fetch(path, { ...options, headers });
+  const response = await fetch(path, {
+    ...options,
+    headers,
+    signal: options.signal ?? sessionAbortSignal(),
+  });
   const payload = await parseJson(response);
   if (!response.ok) {
     const message =

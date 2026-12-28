@@ -1,6 +1,14 @@
 import { ApiError, fetchVault, isConflictError, putVault } from "./api";
 import { decryptVault, encryptVault } from "./crypto";
 import { loadAccount, saveAccount } from "./idb";
+import {
+  VaultWriteCancelledError,
+  captureEpoch,
+  isAbortError,
+  isEpochCurrent,
+  vaultWritesAllowed,
+} from "./sessionGuard";
+import { announceVaultUpdated, withCrossTabLock } from "./tabLock";
 import type { AccountRecord, EncryptedBlob, RemoteVault, VaultData } from "./types";
 import { assertVaultData } from "./vault";
 
@@ -12,14 +20,69 @@ export interface SyncOutcome {
 }
 
 let exclusiveChain: Promise<void> = Promise.resolve();
+let lockDepth = 0;
 
 export function runExclusive<T>(task: () => Promise<T>): Promise<T> {
-  const run = exclusiveChain.then(task, task);
+  const run = exclusiveChain.then(
+    () => runLocked(task),
+    () => runLocked(task),
+  );
   exclusiveChain = run.then(
     () => undefined,
     () => undefined,
   );
   return run;
+}
+
+async function runLocked<T>(task: () => Promise<T>): Promise<T> {
+  if (!vaultWritesAllowed()) {
+    throw new VaultWriteCancelledError();
+  }
+  if (lockDepth > 0) {
+    return task();
+  }
+  return withCrossTabLock(async () => {
+    lockDepth += 1;
+    try {
+      if (!vaultWritesAllowed()) {
+        throw new VaultWriteCancelledError();
+      }
+      return await task();
+    } finally {
+      lockDepth -= 1;
+    }
+  });
+}
+
+export function drainExclusive(): Promise<void> {
+  return exclusiveChain;
+}
+
+async function commitAccount(record: AccountRecord, epoch: number): Promise<boolean> {
+  if (!isEpochCurrent(epoch)) {
+    return false;
+  }
+  await saveAccount(record);
+  announceVaultUpdated(record.email);
+  return true;
+}
+
+export async function loadLatestVault(
+  account: AccountRecord,
+  key: CryptoKey,
+  memoryVault: VaultData,
+): Promise<{ account: AccountRecord; vault: VaultData }> {
+  const latest = (await loadAccount(account.email)) ?? account;
+  if (
+    latest.vault.ciphertext === account.vault.ciphertext &&
+    latest.vault.iv === account.vault.iv
+  ) {
+    return { account: latest, vault: memoryVault };
+  }
+  return {
+    account: latest,
+    vault: assertVaultData(await decryptVault(key, latest.vault)),
+  };
 }
 
 export async function persistEncryptedVault(
@@ -33,7 +96,11 @@ export async function persistEncryptedVault(
     pendingSync,
     updatedAt: new Date().toISOString(),
   };
-  await saveAccount(next);
+  const epoch = captureEpoch();
+  const written = await commitAccount(next, epoch);
+  if (!written) {
+    throw new VaultWriteCancelledError();
+  }
   return next;
 }
 
@@ -63,6 +130,7 @@ function sameBlob(left: EncryptedBlob, right: EncryptedBlob): boolean {
 }
 
 export async function pushVault(account: AccountRecord, key: CryptoKey): Promise<SyncOutcome> {
+  const epoch = captureEpoch();
   if (!account.sessionToken) {
     return { account, conflict: null, offline: true, vault: null };
   }
@@ -81,7 +149,9 @@ export async function pushVault(account: AccountRecord, key: CryptoKey): Promise
         pendingSync: true,
         lastSyncedAt: new Date().toISOString(),
       };
-      await saveAccount(next);
+      if (!(await commitAccount(next, epoch))) {
+        throw new VaultWriteCancelledError();
+      }
       return { account: next, conflict: null, offline: false, vault: null };
     }
     const vault = await readValidatedVault(key, {
@@ -96,9 +166,14 @@ export async function pushVault(account: AccountRecord, key: CryptoKey): Promise
       pendingSync: false,
       lastSyncedAt: new Date().toISOString(),
     };
-    await saveAccount(next);
+    if (!(await commitAccount(next, epoch))) {
+      throw new VaultWriteCancelledError();
+    }
     return { account: next, conflict: null, offline: false, vault };
   } catch (error) {
+    if (error instanceof VaultWriteCancelledError || isAbortError(error)) {
+      throw error;
+    }
     if (isConflictError(error)) {
       const payload = error.payload as { vault?: RemoteVault };
       return {
@@ -121,6 +196,7 @@ export async function pushVault(account: AccountRecord, key: CryptoKey): Promise
 }
 
 export async function pullVault(account: AccountRecord, key: CryptoKey): Promise<SyncOutcome> {
+  const epoch = captureEpoch();
   if (!account.sessionToken) {
     return { account, conflict: null, offline: !navigator.onLine, vault: null };
   }
@@ -147,16 +223,23 @@ export async function pullVault(account: AccountRecord, key: CryptoKey): Promise
         pendingSync: false,
         lastSyncedAt: new Date().toISOString(),
       };
-      await saveAccount(next);
+      if (!(await commitAccount(next, epoch))) {
+        throw new VaultWriteCancelledError();
+      }
       return { account: next, conflict: null, offline: false, vault };
     }
     const next = {
       ...latest,
       lastSyncedAt: new Date().toISOString(),
     };
-    await saveAccount(next);
+    if (!(await commitAccount(next, epoch))) {
+      throw new VaultWriteCancelledError();
+    }
     return { account: next, conflict: null, offline: false, vault: null };
   } catch (error) {
+    if (error instanceof VaultWriteCancelledError || isAbortError(error)) {
+      throw error;
+    }
     if (error instanceof ApiError && error.status === 401) {
       throw error;
     }
@@ -199,7 +282,9 @@ export async function resolveConflictKeepLocal(
       revision: remote.revision,
       pendingSync: true,
     };
-    await saveAccount(next);
+    if (!(await commitAccount(next, captureEpoch()))) {
+      throw new VaultWriteCancelledError();
+    }
     return pushVault(next, key);
   });
 }
@@ -223,7 +308,9 @@ export async function resolveConflictKeepRemote(
       pendingSync: false,
       lastSyncedAt: new Date().toISOString(),
     };
-    await saveAccount(next);
+    if (!(await commitAccount(next, captureEpoch()))) {
+      throw new VaultWriteCancelledError();
+    }
     return { account: next, conflict: null, offline: false, vault };
   });
 }

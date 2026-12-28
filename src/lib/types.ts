@@ -4,8 +4,14 @@ export const BACKUP_FORMAT = "lockwell-backup";
 export const RECOVERY_KIT_FORMAT = "lockwell-recovery-kit";
 export const HISTORY_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 export const TRASH_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
-export const MAX_HISTORY_ENTRIES = 40;
+export const HISTORY_COALESCE_MS = 15 * 60 * 1000;
+export const HISTORY_BYTE_BUDGET = 600_000;
 export const MAX_PASSWORD_HISTORY = 20;
+export const RECOVERY_REMINDER_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
+export const VAULT_HISTORY_LIMIT_TEXT =
+  "Version history is kept for 30 days. Edits made within 15 minutes are combined into one version. If the vault is very large, older copies inside those 30 days may be combined further so the encrypted vault stays within storage limits.";
+export const PASSWORD_HISTORY_LIMIT_TEXT =
+  "Each login keeps up to 20 previous passwords.";
 
 export type ThemePreference = "light" | "dark" | "system";
 export type ItemType = "login" | "note";
@@ -15,6 +21,10 @@ export interface VaultSettings {
   clipboardClearSeconds: number;
   theme: ThemePreference;
   lockOnHide: boolean;
+  recoveryKitCreatedAt: string | null;
+  recoveryKitFingerprint: string;
+  recoveryReminderDismissedFingerprint: string;
+  recoveryReminderDismissedAt: string | null;
 }
 
 export interface PasswordHistoryEntry {
@@ -71,6 +81,7 @@ export interface VaultData {
   items: VaultItem[];
   trash: TrashEntry[];
   history: VaultSnapshot[];
+  historyCompacted: boolean;
   settings: VaultSettings;
 }
 
@@ -138,6 +149,10 @@ export const DEFAULT_SETTINGS: VaultSettings = {
   clipboardClearSeconds: 30,
   theme: "system",
   lockOnHide: true,
+  recoveryKitCreatedAt: null,
+  recoveryKitFingerprint: "",
+  recoveryReminderDismissedFingerprint: "",
+  recoveryReminderDismissedAt: null,
 };
 
 export const DEFAULT_CATEGORIES = [
@@ -155,6 +170,7 @@ export function emptyVault(): VaultData {
     items: [],
     trash: [],
     history: [],
+    historyCompacted: false,
     settings: { ...DEFAULT_SETTINGS },
   };
 }

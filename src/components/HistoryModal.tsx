@@ -1,11 +1,13 @@
-import type { VaultSnapshot } from "../lib/types";
+import { VAULT_HISTORY_LIMIT_TEXT, type VaultSnapshot } from "../lib/types";
 
 export function HistoryModal({
   history,
+  compacted,
   onClose,
   onRestore,
 }: {
   history: VaultSnapshot[];
+  compacted: boolean;
   onClose: () => void;
   onRestore: (snapshotId: string) => void;
 }) {
@@ -19,9 +21,14 @@ export function HistoryModal({
           </button>
         </div>
         <p className="tiny muted">
-          Lockwell keeps encrypted snapshots of vault changes for 30 days. Restoring a snapshot
-          replaces the current items and recycle bin, then saves a new encrypted revision.
+          {VAULT_HISTORY_LIMIT_TEXT} Restoring a snapshot replaces the current items and recycle bin,
+          then saves a new encrypted revision.
         </p>
+        {compacted ? (
+          <div className="banner warn tiny">
+            Some older copies were combined or removed because this encrypted vault is large.
+          </div>
+        ) : null}
         {history.length === 0 ? (
           <div className="empty">No saved versions yet.</div>
         ) : (

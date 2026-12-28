@@ -1,7 +1,8 @@
 import {
   DEFAULT_SETTINGS,
+  HISTORY_BYTE_BUDGET,
+  HISTORY_COALESCE_MS,
   HISTORY_RETENTION_MS,
-  MAX_HISTORY_ENTRIES,
   MAX_PASSWORD_HISTORY,
   TRASH_RETENTION_MS,
   VAULT_FORMAT_VERSION,
@@ -154,6 +155,12 @@ function normalizeSettings(value: unknown): VaultSettings {
         : DEFAULT_SETTINGS.clipboardClearSeconds,
     theme: theme === "light" || theme === "dark" || theme === "system" ? theme : DEFAULT_SETTINGS.theme,
     lockOnHide: typeof input.lockOnHide === "boolean" ? input.lockOnHide : DEFAULT_SETTINGS.lockOnHide,
+    recoveryKitCreatedAt:
+      typeof input.recoveryKitCreatedAt === "string" ? input.recoveryKitCreatedAt : null,
+    recoveryKitFingerprint: asString(input.recoveryKitFingerprint),
+    recoveryReminderDismissedFingerprint: asString(input.recoveryReminderDismissedFingerprint),
+    recoveryReminderDismissedAt:
+      typeof input.recoveryReminderDismissedAt === "string" ? input.recoveryReminderDismissedAt : null,
   };
 }
 
@@ -170,6 +177,7 @@ export function normalizeVault(input: unknown): VaultData {
     items,
     trash: normalizeTrash(input.trash),
     history: normalizeHistory(input.history),
+    historyCompacted: input.historyCompacted === true,
     settings: normalizeSettings(input.settings),
   });
 }
@@ -198,14 +206,60 @@ export function assertVaultData(input: unknown): VaultData {
   return normalizeVault(input);
 }
 
+function historyBytes(history: VaultSnapshot[]): number {
+  return JSON.stringify(history).length;
+}
+
+function keepNewestPerBucket(
+  history: VaultSnapshot[],
+  bucketMs: number,
+): VaultSnapshot[] {
+  const kept: VaultSnapshot[] = [];
+  for (const snapshot of history) {
+    const previous = kept[kept.length - 1];
+    if (
+      previous &&
+      Math.abs(Date.parse(previous.savedAt) - Date.parse(snapshot.savedAt)) < bucketMs
+    ) {
+      continue;
+    }
+    kept.push(snapshot);
+  }
+  return kept;
+}
+
+export function coalesceHistory(
+  history: VaultSnapshot[],
+  now = Date.now(),
+): { history: VaultSnapshot[]; compacted: boolean } {
+  const fresh = history
+    .filter((entry) => now - Date.parse(entry.savedAt) <= HISTORY_RETENTION_MS)
+    .sort((a, b) => Date.parse(b.savedAt) - Date.parse(a.savedAt));
+  let next = keepNewestPerBucket(fresh, HISTORY_COALESCE_MS);
+  let compacted = false;
+  if (historyBytes(next) > HISTORY_BYTE_BUDGET) {
+    next = keepNewestPerBucket(next, 60 * 60 * 1000);
+    compacted = true;
+  }
+  if (historyBytes(next) > HISTORY_BYTE_BUDGET) {
+    next = keepNewestPerBucket(next, 24 * 60 * 60 * 1000);
+    compacted = true;
+  }
+  while (next.length > 1 && historyBytes(next) > HISTORY_BYTE_BUDGET) {
+    next = next.slice(0, -1);
+    compacted = true;
+  }
+  return { history: next, compacted };
+}
+
 export function purgeExpired(vault: VaultData, now = Date.now()): VaultData {
+  const coalesced = coalesceHistory(vault.history, now);
   return {
     ...vault,
     version: VAULT_FORMAT_VERSION,
     trash: vault.trash.filter((entry) => now - Date.parse(entry.deletedAt) <= TRASH_RETENTION_MS),
-    history: vault.history
-      .filter((entry) => now - Date.parse(entry.savedAt) <= HISTORY_RETENTION_MS)
-      .slice(0, MAX_HISTORY_ENTRIES),
+    history: coalesced.history,
+    historyCompacted: coalesced.compacted,
   };
 }
 
@@ -320,7 +374,24 @@ export function prepareVaultSave(previous: VaultData, next: VaultData, now = new
     JSON.stringify(previous.items) !== JSON.stringify(purged.items) ||
     JSON.stringify(previous.trash) !== JSON.stringify(purged.trash);
   if (!changed) {
-    return { ...purged, history: purgeExpired({ ...previous, items: [], trash: [] }, now.getTime()).history };
+    return {
+      ...purged,
+      history: purgeExpired({ ...previous, items: [], trash: [] }, now.getTime()).history,
+      historyCompacted: previous.historyCompacted,
+    };
+  }
+  const newest = previous.history[0];
+  const closeToNewest =
+    newest && now.getTime() - Date.parse(newest.savedAt) < HISTORY_COALESCE_MS;
+  if (closeToNewest) {
+    return purgeExpired(
+      {
+        ...purged,
+        history: previous.history,
+        historyCompacted: previous.historyCompacted,
+      },
+      now.getTime(),
+    );
   }
   const snapshot: VaultSnapshot = {
     id: createId(),
@@ -333,6 +404,7 @@ export function prepareVaultSave(previous: VaultData, next: VaultData, now = new
     {
       ...purged,
       history: [snapshot, ...previous.history.filter((entry) => entry.id !== snapshot.id)],
+      historyCompacted: previous.historyCompacted,
     },
     now.getTime(),
   );
