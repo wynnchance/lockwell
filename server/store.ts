@@ -1,0 +1,79 @@
+export interface UserRow {
+  id: string;
+  email: string;
+  salt: string;
+  kdf_iterations: number;
+  auth_hash: string;
+  created_at: string;
+}
+
+export interface VaultRow {
+  user_id: string;
+  ciphertext: string;
+  iv: string;
+  revision: number;
+  updated_at: string;
+}
+
+export interface SessionRow {
+  token_hash: string;
+  user_id: string;
+  created_at: string;
+  expires_at: string;
+}
+
+export interface LockwellStore {
+  getUserByEmail(email: string): Promise<UserRow | null>;
+  getUserById(id: string): Promise<UserRow | null>;
+  insertUser(user: UserRow): Promise<void>;
+  updateUserAuth(
+    userId: string,
+    salt: string,
+    iterations: number,
+    authHash: string,
+  ): Promise<void>;
+  getVault(userId: string): Promise<VaultRow | null>;
+  insertVault(vault: VaultRow): Promise<void>;
+  updateVaultIfRevision(
+    userId: string,
+    ciphertext: string,
+    iv: string,
+    expectedRevision: number,
+    nextRevision: number,
+    updatedAt: string,
+  ): Promise<boolean>;
+  insertSession(session: SessionRow): Promise<void>;
+  getSession(tokenHash: string): Promise<SessionRow | null>;
+  deleteSession(tokenHash: string): Promise<void>;
+  deleteUserSessions(userId: string): Promise<void>;
+  hitRateLimit(key: string, limit: number, windowMs: number): Promise<boolean>;
+}
+
+export const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE,
+  salt TEXT NOT NULL,
+  kdf_iterations INTEGER NOT NULL,
+  auth_hash TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS vaults (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  ciphertext TEXT NOT NULL,
+  iv TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rate_limits (
+  key TEXT PRIMARY KEY,
+  count INTEGER NOT NULL,
+  reset_at INTEGER NOT NULL
+);
+`;

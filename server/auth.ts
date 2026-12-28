@@ -1,8 +1,4 @@
-import { createHmac, randomBytes, scrypt as scryptCallback, timingSafeEqual } from "node:crypto";
-import { promisify } from "node:util";
-
-const scrypt = promisify(scryptCallback);
-const SCRYPT_KEYLEN = 64;
+const encoder = new TextEncoder();
 
 export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
@@ -12,33 +8,71 @@ export function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 }
 
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte);
+  }
+  return btoa(binary);
+}
+
+function bytesToBase64Url(bytes: Uint8Array): string {
+  return bytesToBase64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export function timingSafeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  let mismatch = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    mismatch |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return mismatch === 0;
+}
+
 export function randomToken(bytes = 32): string {
-  return randomBytes(bytes).toString("base64url");
+  const buffer = new Uint8Array(bytes);
+  crypto.getRandomValues(buffer);
+  return bytesToBase64Url(buffer);
 }
 
-export async function hashSecret(secret: string, salt = randomBytes(16)): Promise<string> {
-  const derived = (await scrypt(secret, salt, SCRYPT_KEYLEN)) as Buffer;
-  return `scrypt$${salt.toString("base64url")}$${derived.toString("base64url")}`;
+async function hmacSha256(pepper: string, value: string): Promise<Uint8Array> {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode(pepper),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  return new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(value)));
 }
 
-export async function verifySecret(secret: string, stored: string): Promise<boolean> {
-  const [scheme, saltB64, hashB64] = stored.split("$");
-  if (scheme !== "scrypt" || !saltB64 || !hashB64) {
+export async function hashSecret(secret: string, pepper: string): Promise<string> {
+  return `hmac$${bytesToBase64(await hmacSha256(pepper, `auth:${secret}`))}`;
+}
+
+export async function verifySecret(
+  secret: string,
+  stored: string,
+  pepper: string,
+): Promise<boolean> {
+  if (!stored.startsWith("hmac$")) {
     return false;
   }
-  const salt = Buffer.from(saltB64, "base64url");
-  const expected = Buffer.from(hashB64, "base64url");
-  const actual = (await scrypt(secret, salt, expected.length)) as Buffer;
-  if (actual.length !== expected.length) {
-    return false;
-  }
-  return timingSafeEqual(actual, expected);
+  const expected = await hashSecret(secret, pepper);
+  return timingSafeEqual(expected, stored);
 }
 
-export function dummySaltForEmail(email: string, pepper: string): string {
-  return createHmac("sha256", pepper).update(normalizeEmail(email)).digest().subarray(0, 16).toString("base64");
+export async function dummySaltForEmail(email: string, pepper: string): Promise<string> {
+  const mac = await hmacSha256(pepper, `salt:${normalizeEmail(email)}`);
+  return bytesToBase64(mac.subarray(0, 16));
 }
 
-export function hashToken(token: string): string {
-  return createHmac("sha256", "lockwell-session").update(token).digest("hex");
+export async function hashToken(token: string, pepper: string): Promise<string> {
+  return bytesToHex(await hmacSha256(pepper, `session:${token}`));
 }

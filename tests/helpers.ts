@@ -5,14 +5,14 @@ export async function withServer<T>(
   run: (baseUrl: string) => Promise<T>,
 ): Promise<T> {
   const { app, db } = createServer({ dbPath: ":memory:", pepper: "test-pepper" });
-  const server = app.listen(0, "127.0.0.1");
-  await new Promise<void>((resolve) => server.once("listening", () => resolve()));
-  const address = server.address() as AddressInfo;
+  app.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => app.once("listening", () => resolve()));
+  const address = app.address() as AddressInfo;
   try {
     return await run(`http://127.0.0.1:${address.port}`);
   } finally {
     await new Promise<void>((resolve, reject) => {
-      server.close((error) => (error ? reject(error) : resolve()));
+      app.close((error) => (error ? reject(error) : resolve()));
     });
     db.close();
   }

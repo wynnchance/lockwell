@@ -7,7 +7,7 @@ Lockwell is a cross-device password manager and installable PWA. Vault encryptio
 - The master password never leaves the device.
 - A per-user random salt and PBKDF2-SHA256 (600,000 iterations) derive a Master Key.
 - HKDF-SHA256 splits that key into an AES-256-GCM encryption key and an auth key.
-- The client sends only a SHA-256 hash of the auth key. The server stores a scrypt hash of that verifier.
+- The client sends only a SHA-256 hash of the auth key. The server stores an HMAC of that verifier using `LOCKWELL_PEPPER`.
 - Every vault save uses a fresh 96-bit IV and AES-256-GCM.
 - Stored fields: encrypted vault blob, salt, IV, revision, hashed auth verifier, email, and session metadata.
 - Changing the master password re-encrypts the vault locally, then uploads the new blob.
@@ -31,6 +31,8 @@ If the master password is lost, the vault cannot be recovered. Keep an encrypted
 
 Requires Node.js 22.13 or newer.
 
+Node + SQLite:
+
 ```bash
 npm install
 npm run dev
@@ -39,7 +41,16 @@ npm run dev
 - App: http://127.0.0.1:5173
 - API: http://127.0.0.1:8787
 
-Production-style single process:
+Cloudflare Worker + local D1:
+
+```bash
+cp .dev.vars.example .dev.vars
+npm run dev:worker
+```
+
+`npm run dev:worker` builds the PWA, applies local D1 migrations, and starts Wrangler.
+
+Production-style Node process:
 
 ```bash
 npm run build
@@ -52,7 +63,7 @@ Environment variables:
 
 - `PORT` — HTTP port (default `8080` in production, `8787` in development)
 - `LOCKWELL_DB` — SQLite path (default `data/lockwell.sqlite`)
-- `LOCKWELL_PEPPER` — server secret used for dummy prelogin salts
+- `LOCKWELL_PEPPER` — server secret used to hash auth verifiers, session tokens, and dummy prelogin salts
 
 ## Tests
 
@@ -60,7 +71,7 @@ Environment variables:
 npm test
 ```
 
-Coverage includes key derivation, AES-256-GCM round-trips, wrong-password rejection, vault revision conflicts, and API authentication.
+Coverage includes key derivation, AES-256-GCM round-trips, wrong-password rejection, vault revision conflicts, API authentication, and the Worker/D1 API path.
 
 ## Install as a PWA
 
@@ -83,14 +94,22 @@ Coverage includes key derivation, AES-256-GCM round-trips, wrong-password reject
 
 The in-app Settings screen also includes an install guide.
 
-## Free-tier hosting
+## Cloudflare Workers + D1
 
-Lockwell is a single Node process plus a SQLite file, so it can run on a free-tier host that supports Node. Persist the `data/` directory (or set `LOCKWELL_DB`) so accounts survive restarts. Serve the app over HTTPS in production so the PWA, clipboard, and service worker work correctly.
-
-## Deploy notes
+The same Worker serves the built PWA and the zero-knowledge sync API. D1 stores only encrypted vault blobs and auth metadata. Cloudflare's free tier includes HTTPS on `*.workers.dev` and does not require a credit card.
 
 ```bash
-npm ci
-npm run build
-NODE_ENV=production PORT=8080 npm start
+npx wrangler login
+npx wrangler d1 create lockwell
 ```
+
+Copy the returned `database_id` into `wrangler.jsonc`, then:
+
+```bash
+npx wrangler secret put LOCKWELL_PEPPER
+npm run deploy
+```
+
+## Node hosting
+
+Lockwell can also run as a single Node process plus a SQLite file. Persist the `data/` directory (or set `LOCKWELL_DB`) so accounts survive restarts. Serve the app over HTTPS in production so the PWA, clipboard, and service worker work correctly.
