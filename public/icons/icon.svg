@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Lockwell">
+  <rect width="512" height="512" rx="112" fill="#0f6e56"/>
+  <rect x="28" y="28" width="456" height="456" rx="96" fill="#128266"/>
+  <path d="M256 118c-52 0-94 42-94 94v38h-28c-16 0-28 12-28 28v132c0 16 12 28 28 28h244c16 0 28-12 28-28V278c0-16-12-28-28-28h-28v-38c0-52-42-94-94-94zm0 44c28 0 50 22 50 50v38H206v-38c0-28 22-50 50-50z" fill="#f4efe4"/>
+  <circle cx="256" cy="332" r="22" fill="#c4a35a"/>
+  <rect x="246" y="332" width="20" height="48" rx="10" fill="#c4a35a"/>
+</svg>
