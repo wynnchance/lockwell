@@ -192,6 +192,13 @@ export class SqliteStore implements LockwellStore {
     return true;
   }
 
+  async rateLimitCount(key: string): Promise<number> {
+    const existing = this.sqlite
+      .prepare("SELECT count, reset_at FROM rate_limits WHERE key = ?")
+      .get(key) as { count: number; reset_at: number } | undefined;
+    return existing && existing.reset_at >= Date.now() ? existing.count : 0;
+  }
+
   close(): void {
     this.sqlite.close();
   }

@@ -64,6 +64,8 @@ export interface LockwellStore {
   deleteUserSessions(userId: string): Promise<void>;
   deleteExpiredSessions(nowIso: string): Promise<void>;
   hitRateLimit(key: string, limit: number, windowMs: number): Promise<boolean>;
+  /** Hits recorded for this key in its current window, without recording another. */
+  rateLimitCount(key: string): Promise<number>;
 }
 
 export const SCHEMA_SQL = `
