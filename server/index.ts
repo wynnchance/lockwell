@@ -2,7 +2,13 @@ import { createReadStream, existsSync, statSync } from "node:fs";
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { dirname, extname, join, normalize, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DOCUMENT_SECURITY_HEADERS, MAX_BODY_BYTES, handleApi } from "./api.js";
+import {
+  DOCUMENT_SECURITY_HEADERS,
+  MAX_BODY_BYTES,
+  handleApi,
+  registrationPolicy,
+  type RegistrationPolicy,
+} from "./api.js";
 import { SqliteStore } from "./sqliteStore.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -24,6 +30,7 @@ export interface CreateServerOptions {
   dbPath: string;
   pepper?: string;
   serveStatic?: boolean;
+  registration?: RegistrationPolicy;
 }
 
 class BodyTooLargeError extends Error {}
@@ -102,6 +109,17 @@ function safeStaticPath(distDir: string, urlPath: string): string | null {
 
 export function createServer(options: CreateServerOptions) {
   const pepper = resolvePepper(options.pepper);
+  // Local development stays open. A production server is closed unless an invite code or
+  // LOCKWELL_OPEN_REGISTRATION=1 says otherwise.
+  const registration =
+    options.registration ??
+    registrationPolicy(
+      {
+        inviteCode: process.env.LOCKWELL_INVITE_CODE,
+        openRegistration: process.env.LOCKWELL_OPEN_REGISTRATION,
+      },
+      process.env.NODE_ENV === "production" ? "closed" : "open",
+    );
   const store = new SqliteStore(options.dbPath);
   const distDir = join(__dirname, "..", "dist");
 
@@ -129,6 +147,7 @@ export function createServer(options: CreateServerOptions) {
         const response = await handleApi(request, {
           store,
           pepper,
+          registration,
           clientIp: req.socket.remoteAddress ?? "unknown",
         });
         await writeResponse(res, response);

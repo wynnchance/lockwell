@@ -93,6 +93,7 @@ export function registerAccount(input: {
   kdfIterations: number;
   authVerifier: string;
   vault: EncryptedBlob;
+  inviteCode?: string;
 }): Promise<AuthSuccess> {
   return request<AuthSuccess>("/api/auth/register", {
     method: "POST",

@@ -1,10 +1,12 @@
-import { handleApi } from "../server/api.js";
+import { handleApi, registrationPolicy } from "../server/api.js";
 import { D1Store, type D1Like } from "../server/d1Store.js";
 
 export interface Env {
   DB: D1Like;
   ASSETS: { fetch: (request: Request) => Promise<Response> };
   LOCKWELL_PEPPER?: string;
+  LOCKWELL_INVITE_CODE?: string;
+  LOCKWELL_OPEN_REGISTRATION?: string;
 }
 
 export default {
@@ -20,6 +22,13 @@ export default {
       return handleApi(request, {
         store: new D1Store(env.DB),
         pepper: env.LOCKWELL_PEPPER,
+        registration: registrationPolicy(
+          {
+            inviteCode: env.LOCKWELL_INVITE_CODE,
+            openRegistration: env.LOCKWELL_OPEN_REGISTRATION,
+          },
+          "closed",
+        ),
         clientIp: request.headers.get("CF-Connecting-IP") ?? "unknown",
       });
     }

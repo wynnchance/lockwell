@@ -415,7 +415,7 @@ export function App() {
     }
   }
 
-  async function handleRegister(email: string, password: string) {
+  async function handleRegister(email: string, password: string, inviteCode: string) {
     setBusy(true);
     setError("");
     try {
@@ -429,6 +429,7 @@ export function App() {
         kdfIterations: KDF_ITERATIONS,
         authVerifier: secrets.authVerifier,
         vault: blob,
+        inviteCode: inviteCode.trim() || undefined,
       });
       const record: AccountRecord = {
         email: result.email,
@@ -667,7 +668,7 @@ export function App() {
         busy={busy}
         error={error}
         onBack={() => setScreen("welcome")}
-        onSubmit={(email, password) => void handleRegister(email, password)}
+        onSubmit={(email, password, inviteCode) => void handleRegister(email, password, inviteCode)}
       />
     );
   }

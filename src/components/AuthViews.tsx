@@ -60,11 +60,12 @@ export function RegisterView({
   busy: boolean;
   error: string;
   onBack: () => void;
-  onSubmit: (email: string, password: string) => void;
+  onSubmit: (email: string, password: string, inviteCode: string) => void;
 }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
+  const [inviteCode, setInviteCode] = useState("");
   const strength = measurePassword(password);
 
   return (
@@ -73,7 +74,7 @@ export function RegisterView({
         className="auth-card stack"
         onSubmit={(event) => {
           event.preventDefault();
-          onSubmit(email, password);
+          onSubmit(email, password, inviteCode);
         }}
       >
         <button className="btn btn-ghost" type="button" onClick={onBack}>
@@ -115,6 +116,16 @@ export function RegisterView({
             value={confirm}
             onChange={(event) => setConfirm(event.target.value)}
             required
+          />
+        </label>
+        <label className="field">
+          <span>Invite code, if this server requires one</span>
+          <input
+            value={inviteCode}
+            onChange={(event) => setInviteCode(event.target.value)}
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
           />
         </label>
         {password && confirm && password !== confirm ? (

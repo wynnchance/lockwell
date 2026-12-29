@@ -48,7 +48,7 @@ async function call(
   }
   const response = await handleApi(
     new Request(`https://lockwell.test${path}`, { ...options, headers }),
-    { store, pepper: "worker-test-pepper", clientIp: "127.0.0.1" },
+    { store, pepper: "worker-test-pepper", clientIp: "127.0.0.1", registration: { mode: "open" } },
   );
   return { response, payload: await response.json() };
 }

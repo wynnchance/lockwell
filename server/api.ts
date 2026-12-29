@@ -5,6 +5,7 @@ import {
   isValidEmail,
   normalizeEmail,
   randomToken,
+  timingSafeEqual,
   verifySecret,
 } from "./auth.js";
 import type { LockwellStore, UserRow } from "./store.js";
@@ -32,10 +33,44 @@ const SECURITY_HEADERS: Record<string, string> = {
   "Cache-Control": "no-store",
 };
 
+export const MIN_INVITE_CODE_LENGTH = 16;
+
+export type RegistrationPolicy =
+  | { mode: "open" }
+  | { mode: "invite"; code: string }
+  | { mode: "closed"; reason: string };
+
+/**
+ * Decides who may create an account.
+ * - LOCKWELL_INVITE_CODE set: new accounts need that code.
+ * - LOCKWELL_OPEN_REGISTRATION=1: anyone may register.
+ * - Neither: use the fallback, which is "closed" for any real deployment.
+ */
+export function registrationPolicy(
+  settings: { inviteCode?: string | null; openRegistration?: string | null },
+  fallback: "open" | "closed",
+): RegistrationPolicy {
+  const code = settings.inviteCode?.trim();
+  if (code) {
+    if (code.length < MIN_INVITE_CODE_LENGTH) {
+      return {
+        mode: "closed",
+        reason: `Registration is closed: the server's invite code must be at least ${MIN_INVITE_CODE_LENGTH} characters.`,
+      };
+    }
+    return { mode: "invite", code };
+  }
+  if (settings.openRegistration === "1" || fallback === "open") {
+    return { mode: "open" };
+  }
+  return { mode: "closed", reason: "Registration is closed on this server." };
+}
+
 export interface ApiContext {
   store: LockwellStore;
   pepper: string;
   clientIp: string;
+  registration: RegistrationPolicy;
 }
 
 function nowIso(): string {
@@ -292,6 +327,20 @@ export async function handleApi(request: Request, ctx: ApiContext): Promise<Resp
       }
       if (!(await ctx.store.hitRateLimit(`${ctx.clientIp}:register`, 10, 15 * 60 * 1000))) {
         return json({ error: "Too many attempts. Try again later." }, 429);
+      }
+      if (ctx.registration.mode === "closed") {
+        return json({ error: ctx.registration.reason }, 403);
+      }
+      if (ctx.registration.mode === "invite") {
+        const supplied = typeof body.inviteCode === "string" ? body.inviteCode.trim() : "";
+        // Compare keyed hashes so the check takes the same time whatever was supplied.
+        const [expected, actual] = await Promise.all([
+          hashSecret(ctx.registration.code, ctx.pepper),
+          hashSecret(supplied, ctx.pepper),
+        ]);
+        if (!supplied || !timingSafeEqual(expected, actual)) {
+          return json({ error: "A valid invite code is required to create an account." }, 403);
+        }
       }
       if (
         !isBase64(salt) ||

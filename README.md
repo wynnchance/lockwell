@@ -70,7 +70,13 @@ Environment variables:
 
 - `PORT` — HTTP port (default `8080` in production, `8787` in development)
 - `LOCKWELL_DB` — SQLite path (default `data/lockwell.sqlite`)
+- `LOCKWELL_INVITE_CODE` — code a person must enter to create an account (16 characters or more). Share it only with people you want on the server, and change or remove it afterwards.
+- `LOCKWELL_OPEN_REGISTRATION` — set to `1` to let anyone register. Off by default.
 - `LOCKWELL_PEPPER` — server secret used to hash auth verifiers, session tokens, and dummy prelogin salts. Required when `NODE_ENV=production`: the server refuses to start without it. Generate one with `openssl rand -base64 48`.
+
+## Who can create an account
+
+A deployed server is closed to new sign-ups by default. Set `LOCKWELL_INVITE_CODE` to let invited people register: they enter the code on the Create a vault screen. Remove the code once everyone is in and registration closes again. Existing accounts are not affected either way. Local development (`npm run dev`) stays open.
 
 ## Tests
 
@@ -114,6 +120,7 @@ Copy the returned `database_id` into `wrangler.jsonc`, then:
 
 ```bash
 npx wrangler secret put LOCKWELL_PEPPER
+npx wrangler secret put LOCKWELL_INVITE_CODE
 npm run deploy
 ```
 

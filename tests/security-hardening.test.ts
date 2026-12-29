@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { deriveSecrets, encryptVault, generateSalt } from "../src/lib/crypto.ts";
 import { bytesToBase64 } from "../src/lib/encoding.ts";
 import { emptyVault, KDF_ITERATIONS } from "../src/lib/types.ts";
+import { registrationPolicy, type RegistrationPolicy } from "../server/api.ts";
 import { createServer } from "../server/index.ts";
 import { isValidEmail } from "../server/auth.ts";
 import { jsonFetch, withServer } from "./helpers.ts";
@@ -144,5 +145,78 @@ describe("security hardening", () => {
     expect(() => createServer({ dbPath: ":memory:" })).toThrow(/LOCKWELL_PEPPER/);
     const configured = createServer({ dbPath: ":memory:", pepper: "a-real-secret" });
     configured.db.close();
+  });
+});
+
+describe("registration policy", () => {
+  const invite = "invite-code-for-two-coworkers";
+
+  async function tryRegister(baseUrl: string, email: string, inviteCode?: string) {
+    const salt = generateSalt();
+    const secrets = await deriveSecrets("some-master-password", salt, KDF_ITERATIONS);
+    const blob = await encryptVault(secrets.encryptionKey, emptyVault());
+    const response = await fetch(`${baseUrl}/api/auth/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email,
+        salt: bytesToBase64(salt),
+        kdfIterations: KDF_ITERATIONS,
+        authVerifier: secrets.authVerifier,
+        vault: blob,
+        inviteCode,
+      }),
+    });
+    return response.status;
+  }
+
+  async function withPolicy<T>(
+    registration: RegistrationPolicy | undefined,
+    run: (baseUrl: string) => Promise<T>,
+  ): Promise<T> {
+    const { app, db } = createServer({ dbPath: ":memory:", pepper: "test-pepper", registration });
+    await new Promise<void>((resolve) => app.listen(0, "127.0.0.1", () => resolve()));
+    const { port } = app.address() as { port: number };
+    try {
+      return await run(`http://127.0.0.1:${port}`);
+    } finally {
+      await new Promise<void>((resolve) => app.close(() => resolve()));
+      db.close();
+    }
+  }
+
+  it("requires the invite code when one is configured", async () => {
+    await withPolicy({ mode: "invite", code: invite }, async (baseUrl) => {
+      expect(await tryRegister(baseUrl, "a@example.com")).toBe(403);
+      expect(await tryRegister(baseUrl, "a@example.com", "wrong-invite-code-entirely")).toBe(403);
+      expect(await tryRegister(baseUrl, "a@example.com", invite)).toBe(201);
+    });
+  });
+
+  it("refuses all sign-ups when closed", async () => {
+    await withPolicy({ mode: "closed", reason: "Registration is closed on this server." }, async (baseUrl) => {
+      expect(await tryRegister(baseUrl, "a@example.com", invite)).toBe(403);
+    });
+  });
+
+  it("is closed by default in production and open in local development", () => {
+    expect(registrationPolicy({}, "closed").mode).toBe("closed");
+    expect(registrationPolicy({}, "open").mode).toBe("open");
+    expect(registrationPolicy({ openRegistration: "1" }, "closed").mode).toBe("open");
+    expect(registrationPolicy({ inviteCode: invite }, "closed")).toEqual({ mode: "invite", code: invite });
+    expect(registrationPolicy({ inviteCode: "short" }, "open").mode).toBe("closed");
+  });
+
+  it("closes a production Node server that has no invite code", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("LOCKWELL_INVITE_CODE", "");
+    vi.stubEnv("LOCKWELL_OPEN_REGISTRATION", "");
+    await withPolicy(undefined, async (baseUrl) => {
+      expect(await tryRegister(baseUrl, "a@example.com")).toBe(403);
+    });
+    vi.stubEnv("LOCKWELL_INVITE_CODE", invite);
+    await withPolicy(undefined, async (baseUrl) => {
+      expect(await tryRegister(baseUrl, "a@example.com", invite)).toBe(201);
+    });
   });
 });
