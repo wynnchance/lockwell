@@ -12,6 +12,10 @@ export function SettingsModal({
   onExport,
   onImport,
   onCreateRecoveryKit,
+  quickUnlockSupported,
+  quickUnlockEnabled,
+  onEnableQuickUnlock,
+  onDisableQuickUnlock,
   onInstall,
   onLogout,
   onForget,
@@ -24,6 +28,10 @@ export function SettingsModal({
   onExport: (password: string) => Promise<void>;
   onImport: (file: File, password: string) => Promise<void>;
   onCreateRecoveryKit: (password: string) => Promise<{ recoveryKey: string; print: () => boolean }>;
+  quickUnlockSupported: boolean;
+  quickUnlockEnabled: boolean;
+  onEnableQuickUnlock: (password: string) => Promise<void>;
+  onDisableQuickUnlock: () => Promise<void>;
   onInstall: () => void;
   onLogout: () => void;
   onForget: () => void;
@@ -36,6 +44,7 @@ export function SettingsModal({
   const [importPassword, setImportPassword] = useState("");
   const [importFile, setImportFile] = useState<File | null>(null);
   const [recoveryPassword, setRecoveryPassword] = useState("");
+  const [quickUnlockPassword, setQuickUnlockPassword] = useState("");
   const [newKit, setNewKit] = useState<{ recoveryKey: string; print: () => boolean } | null>(null);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -128,10 +137,69 @@ export function SettingsModal({
         </button>
 
         <hr style={{ border: 0, borderTop: "1px solid var(--line)", width: "100%" }} />
+        <h3>Quick unlock on this device</h3>
+        <p className="tiny muted">
+          Unlock with Face ID, fingerprint, Windows Hello, or this device's screen lock instead of
+          typing the master password. A copy of the vault key is kept on this device, locked by a
+          passkey that only the device's screen lock can use. Nothing is sent to the server. The
+          master password still works, and is still needed on new devices and for changes like
+          this one. Anyone who can unlock this device's screen can open the vault.
+        </p>
+        {quickUnlockEnabled ? (
+          <>
+            <div className="banner">Quick unlock is on for this device.</div>
+            <button
+              className="btn"
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                run(
+                  onDisableQuickUnlock,
+                  "Quick unlock turned off. You can also delete the \"Lockwell quick unlock\" passkey in this device's password settings.",
+                )
+              }
+            >
+              Turn off quick unlock
+            </button>
+          </>
+        ) : quickUnlockSupported ? (
+          <>
+            <label className="field">
+              <span>Master password to turn on quick unlock</span>
+              <input
+                type="password"
+                autoComplete="current-password"
+                value={quickUnlockPassword}
+                onChange={(event) => setQuickUnlockPassword(event.target.value)}
+              />
+            </label>
+            <button
+              className="btn"
+              type="button"
+              disabled={busy || !quickUnlockPassword}
+              onClick={() =>
+                run(async () => {
+                  await onEnableQuickUnlock(quickUnlockPassword);
+                  setQuickUnlockPassword("");
+                }, "Quick unlock is on. Your device may have asked you to confirm twice.")
+              }
+            >
+              Turn on quick unlock
+            </button>
+          </>
+        ) : (
+          <div className="tiny muted">
+            This browser or device does not offer a screen lock that Lockwell can use, so quick
+            unlock is not available here.
+          </div>
+        )}
+
+        <hr style={{ border: 0, borderTop: "1px solid var(--line)", width: "100%" }} />
         <h3>Change master password</h3>
         <p className="tiny muted">
           Lockwell re-encrypts the vault on this device, then uploads only the new encrypted blob.
-          This requires a network connection.
+          This requires a network connection. It also turns quick unlock off on this device, so
+          turn it back on afterwards.
         </p>
         <label className="field">
           <span>Current master password</span>

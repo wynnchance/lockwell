@@ -34,18 +34,28 @@ import {
   generateSalt,
   openEncryptedBackup,
 } from "./lib/crypto";
-import { base64ToBytes, bytesToBase64 } from "./lib/encoding";
+import { base64ToBytes, bytesToBase64, wipeBytes } from "./lib/encoding";
 import {
   deactivateActiveAccount,
+  deleteQuickUnlock,
   forgetDevice,
   loadAccount,
   loadActiveAccount,
   loadQuarantine,
+  loadQuickUnlock,
   revealSessionToken,
   saveAccount,
   saveQuarantine,
+  saveQuickUnlock,
   setSessionTokenKey,
 } from "./lib/idb";
+import {
+  QuickUnlockError,
+  enableQuickUnlock,
+  quickUnlock,
+  quickUnlockAvailable,
+  type QuickUnlockRecord,
+} from "./lib/quickUnlock";
 import { decideLoginVault } from "./lib/loginReconcile";
 import { buildQuarantineRecord, type QuarantineRecord } from "./lib/quarantine";
 import { recoveryReminder, vaultChangeFingerprint } from "./lib/recoveryReminder";
@@ -60,7 +70,11 @@ import {
   deriveRecoverySecrets,
   recoveryKitPrintHtml,
 } from "./lib/recovery";
-import { deriveSecretsOffMainThread, terminateKdfWorker } from "./lib/sessionCrypto";
+import {
+  deriveRawSecretsOffMainThread,
+  deriveSecretsOffMainThread,
+  terminateKdfWorker,
+} from "./lib/sessionCrypto";
 import {
   drainExclusive,
   encryptAndCache,
@@ -147,6 +161,8 @@ export function App() {
     key: CryptoKey;
     verifier: string;
   } | null>(null);
+  const [quickUnlockRecord, setQuickUnlockRecord] = useState<QuickUnlockRecord | null>(null);
+  const [quickUnlockSupported, setQuickUnlockSupported] = useState(false);
   const lastActivity = useRef(Date.now());
   const vaultRef = useRef<VaultData | null>(null);
   const keyRef = useRef<CryptoKey | null>(null);
@@ -220,6 +236,25 @@ export function App() {
       window.removeEventListener("beforeinstallprompt", onInstall);
     };
   }, []);
+
+  // Whether this device can do quick unlock, and whether it is turned on for this account.
+  const accountEmail = account?.email ?? null;
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const [supported, record] = await Promise.all([
+        quickUnlockAvailable(),
+        accountEmail ? loadQuickUnlock(accountEmail).catch(() => null) : Promise.resolve(null),
+      ]);
+      if (!cancelled) {
+        setQuickUnlockSupported(supported);
+        setQuickUnlockRecord(record);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [accountEmail]);
 
   useEffect(() => {
     void (async () => {
@@ -570,6 +605,43 @@ export function App() {
     }
   }
 
+  async function turnOffQuickUnlock(email: string) {
+    try {
+      await deleteQuickUnlock(email);
+    } catch {
+      // The stored copy is useless without the device passkey, so a failed delete is not a leak.
+    }
+    setQuickUnlockRecord(null);
+  }
+
+  async function handleQuickUnlock() {
+    if (!account || !quickUnlockRecord) return;
+    setBusy(true);
+    setError("");
+    try {
+      const secrets = await quickUnlock(quickUnlockRecord);
+      let vaultData: VaultData;
+      try {
+        vaultData = normalizeVault(await decryptVault(secrets.encryptionKey, account.vault));
+      } catch {
+        // The vault was re-encrypted since quick unlock was set up, for example after a master
+        // password change. The stored key is no longer the vault's key.
+        throw new QuickUnlockError(
+          "Quick unlock is out of date on this device. Use the master password, then turn it on again in Settings.",
+          true,
+        );
+      }
+      await finishOpenVault(account, secrets.encryptionKey, secrets.authVerifier, vaultData);
+    } catch (err) {
+      if (err instanceof QuickUnlockError && err.stale) {
+        await turnOffQuickUnlock(account.email);
+      }
+      setError(err instanceof Error ? err.message : "Quick unlock failed. Use the master password.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleReauth() {
     if (!account) return;
     setBusy(true);
@@ -613,6 +685,10 @@ export function App() {
     }
     suspendVaultWrites();
     await drainExclusive();
+    const signedOut = accountRef.current?.email;
+    if (signedOut) {
+      await turnOffQuickUnlock(signedOut);
+    }
     await deactivateActiveAccount();
     lock();
     setAccount(null);
@@ -921,6 +997,7 @@ export function App() {
         error={error}
         offline={offline}
         onUnlock={(password) => void handleUnlock(password)}
+        onQuickUnlock={quickUnlockRecord ? () => void handleQuickUnlock() : undefined}
         onSwitchAccount={() => {
           void switchAccount();
         }}
@@ -1396,7 +1473,35 @@ export function App() {
               setVault(latest.vault);
               setEncryptionKey(next.encryptionKey);
               setAuthVerifier(next.authVerifier);
+              // The stored quick-unlock copy holds the old vault key, so it no longer opens anything.
+              await turnOffQuickUnlock(record.email);
             });
+          }}
+          quickUnlockSupported={quickUnlockSupported}
+          quickUnlockEnabled={Boolean(quickUnlockRecord)}
+          onEnableQuickUnlock={async (password) => {
+            const derived = await deriveRawSecretsOffMainThread(
+              password,
+              base64ToBytes(account.salt),
+              account.kdfIterations,
+            );
+            try {
+              if (derived.authVerifier !== authVerifier) {
+                throw new Error("Master password is incorrect");
+              }
+              const record = await enableQuickUnlock({
+                email: account.email,
+                vaultKeyRaw: derived.encryptionKeyRaw,
+                authVerifier: derived.authVerifier,
+              });
+              await saveQuickUnlock(record);
+              setQuickUnlockRecord(record);
+            } finally {
+              wipeBytes(derived.encryptionKeyRaw);
+            }
+          }}
+          onDisableQuickUnlock={async () => {
+            await turnOffQuickUnlock(account.email);
           }}
           onExport={async (password) => {
             const check = await deriveSecretsOffMainThread(
@@ -1486,6 +1591,7 @@ export function App() {
                 suspendVaultWrites();
                 await drainExclusive();
                 await forgetDevice();
+                setQuickUnlockRecord(null);
                 lock();
                 setAccount(null);
                 setScreen("welcome");

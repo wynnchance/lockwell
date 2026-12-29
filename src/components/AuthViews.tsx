@@ -207,6 +207,7 @@ export function UnlockView({
   error,
   offline,
   onUnlock,
+  onQuickUnlock,
   onSwitchAccount,
 }: {
   email: string;
@@ -214,6 +215,8 @@ export function UnlockView({
   error: string;
   offline: boolean;
   onUnlock: (password: string) => void;
+  /** Present when quick unlock is turned on for this account on this device. */
+  onQuickUnlock?: () => void;
   onSwitchAccount: () => void;
 }) {
   const [password, setPassword] = useState("");
@@ -238,6 +241,21 @@ export function UnlockView({
           <div className="banner">Encrypted locally. Sync happens after unlock.</div>
         )}
         {error ? <div className="banner error">{error}</div> : null}
+        {onQuickUnlock ? (
+          <>
+            <button
+              className="btn btn-primary full"
+              type="button"
+              disabled={busy}
+              onClick={onQuickUnlock}
+            >
+              Unlock with this device
+            </button>
+            <div className="tiny muted" style={{ textAlign: "center" }}>
+              Face ID, fingerprint, or this device's screen lock. Or use the master password:
+            </div>
+          </>
+        ) : null}
         <label className="field">
           <span>Master password</span>
           <input
@@ -246,11 +264,15 @@ export function UnlockView({
             value={password}
             onChange={(event) => setPassword(event.target.value)}
             required
-            autoFocus
+            autoFocus={!onQuickUnlock}
           />
         </label>
-        <button className="btn btn-primary full" type="submit" disabled={busy}>
-          {busy ? "Deriving keys…" : "Unlock"}
+        <button
+          className={onQuickUnlock ? "btn full" : "btn btn-primary full"}
+          type="submit"
+          disabled={busy}
+        >
+          {busy ? "Unlocking…" : onQuickUnlock ? "Unlock with master password" : "Unlock"}
         </button>
         <button className="btn btn-ghost full" type="button" onClick={onSwitchAccount}>
           Use a different account

@@ -25,6 +25,7 @@ A recovery kit has two parts. The downloaded kit file holds only an encrypted co
 - Password and passphrase generator with a strength meter
 - Copy username, password, and TOTP with automatic clipboard clearing
 - Auto-lock, lock on background, and instant lock
+- Quick unlock with Face ID, fingerprint, Windows Hello, or the device screen lock
 - Cloud sync with revision checks and conflict handling
 - Offline unlock from an IndexedDB cache of the encrypted vault
 - Encrypted version history for 30 days
@@ -77,6 +78,16 @@ Environment variables:
 ## Who can create an account
 
 A deployed server is closed to new sign-ups by default. Set `LOCKWELL_INVITE_CODE` to let invited people register: they enter the code on the Create a vault screen. Remove the code once everyone is in and registration closes again. Existing accounts are not affected either way. Local development (`npm run dev`) stays open.
+
+## Quick unlock
+
+Settings has a "Quick unlock on this device" option. Once on, the unlock screen offers "Unlock with this device", which uses Face ID, a fingerprint, Windows Hello, or the device's screen lock instead of the master password.
+
+- It is set up per device and per browser, and turning it on requires the master password.
+- The device creates a passkey. A copy of the vault key is stored on the device, encrypted with a secret only that passkey can produce (the WebAuthn PRF extension). Nothing is sent to the server.
+- The master password always still works. It is required on a new device, and after a master password change or sign-out, which both turn quick unlock off.
+- Anyone who can pass the device's screen lock can open the vault, so use it only on devices you control.
+- It needs a browser and device that support passkeys with the PRF extension. Where they do not, the option says so and the master password is used as before.
 
 ## Clipboard clearing
 

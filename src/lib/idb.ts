@@ -2,6 +2,7 @@ import { decryptBytes, encryptBytes } from "./crypto";
 import { utf8Decode, utf8Encode } from "./encoding";
 import type { AccountRecord, EncryptedBlob } from "./types";
 import type { QuarantineRecord } from "./quarantine";
+import type { QuickUnlockRecord } from "./quickUnlock";
 
 // The vault key, held only while the vault is unlocked. The session token is written to disk
 // encrypted with it and is never stored in the clear.
@@ -193,6 +194,51 @@ export async function loadQuarantine(email: string): Promise<QuarantineRecord | 
       >,
     );
     return record ?? null;
+  } finally {
+    db.close();
+  }
+}
+
+function quickUnlockKey(email: string): string {
+  return `quick-unlock:${normalizeEmail(email)}`;
+}
+
+export async function saveQuickUnlock(record: QuickUnlockRecord): Promise<void> {
+  const db = await openDb();
+  try {
+    const tx = db.transaction(META, "readwrite");
+    tx.objectStore(META).put(record, quickUnlockKey(record.email));
+    await new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error("Failed to save quick unlock"));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+export async function loadQuickUnlock(email: string): Promise<QuickUnlockRecord | null> {
+  const db = await openDb();
+  try {
+    const tx = db.transaction(META, "readonly");
+    const record = await requestToPromise(
+      tx.objectStore(META).get(quickUnlockKey(email)) as IDBRequest<QuickUnlockRecord | undefined>,
+    );
+    return record ?? null;
+  } finally {
+    db.close();
+  }
+}
+
+export async function deleteQuickUnlock(email: string): Promise<void> {
+  const db = await openDb();
+  try {
+    const tx = db.transaction(META, "readwrite");
+    tx.objectStore(META).delete(quickUnlockKey(email));
+    await new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error("Failed to remove quick unlock"));
+    });
   } finally {
     db.close();
   }
