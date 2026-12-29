@@ -3,6 +3,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
   SCHEMA_SQL,
+  type CredentialChange,
   type LockwellStore,
   type RecoveryEnvelope,
   type SessionRow,
@@ -138,6 +139,39 @@ export class SqliteStore implements LockwellStore {
       )
       .run(ciphertext, iv, nextRevision, updatedAt, userId, expectedRevision);
     return Number(result.changes) === 1;
+  }
+
+  async replaceVaultAndAuth(change: CredentialChange): Promise<boolean> {
+    this.sqlite.exec("BEGIN IMMEDIATE");
+    try {
+      const vault = this.sqlite
+        .prepare(
+          `UPDATE vaults
+           SET ciphertext = ?, iv = ?, revision = ?, updated_at = ?
+           WHERE user_id = ? AND revision = ?`,
+        )
+        .run(
+          change.ciphertext,
+          change.iv,
+          change.nextRevision,
+          change.updatedAt,
+          change.userId,
+          change.expectedRevision,
+        );
+      if (Number(vault.changes) !== 1) {
+        this.sqlite.exec("ROLLBACK");
+        return false;
+      }
+      this.sqlite
+        .prepare("UPDATE users SET salt = ?, kdf_iterations = ?, auth_hash = ? WHERE id = ?")
+        .run(change.salt, change.iterations, change.authHash, change.userId);
+      this.sqlite.prepare("DELETE FROM sessions WHERE user_id = ?").run(change.userId);
+      this.sqlite.exec("COMMIT");
+      return true;
+    } catch (error) {
+      this.sqlite.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   async insertSession(session: SessionRow): Promise<void> {

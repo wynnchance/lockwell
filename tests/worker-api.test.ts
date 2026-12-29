@@ -32,6 +32,21 @@ class MemoryD1 implements D1Like {
     };
     return statement;
   }
+
+  async batch(statements: Array<{ run(): Promise<{ meta?: { changes?: number } }> }>) {
+    this.sqlite.exec("BEGIN");
+    try {
+      const results = [];
+      for (const statement of statements) {
+        results.push(await statement.run());
+      }
+      this.sqlite.exec("COMMIT");
+      return results;
+    } catch (error) {
+      this.sqlite.exec("ROLLBACK");
+      throw error;
+    }
+  }
 }
 
 async function call(
