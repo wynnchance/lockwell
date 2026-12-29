@@ -1,4 +1,5 @@
 import type {
+  CredentialChange,
   LockwellStore,
   RecoveryEnvelope,
   SessionRow,
@@ -8,6 +9,8 @@ import type {
 
 export interface D1Like {
   prepare(query: string): D1PreparedLike;
+  /** Runs the statements as one transaction: if any fails, none of them apply. */
+  batch(statements: D1PreparedLike[]): Promise<Array<{ meta?: { changes?: number } }>>;
 }
 
 interface D1PreparedLike {
@@ -107,6 +110,40 @@ export class D1Store implements LockwellStore {
       .bind(ciphertext, iv, nextRevision, updatedAt, userId, expectedRevision)
       .run();
     return (result.meta?.changes ?? 0) === 1;
+  }
+
+  async replaceVaultAndAuth(change: CredentialChange): Promise<boolean> {
+    // D1 runs a batch as a single transaction but cannot branch inside it. The second and third
+    // statements therefore apply only if the first one did: they check that the vault now holds
+    // exactly the new revision and IV. The IV is random, so that can only be this write.
+    const applied =
+      "EXISTS (SELECT 1 FROM vaults WHERE user_id = ? AND revision = ? AND iv = ? AND ciphertext = ?)";
+    const marker = [change.userId, change.nextRevision, change.iv, change.ciphertext];
+    const results = await this.db.batch([
+      this.db
+        .prepare(
+          `UPDATE vaults
+           SET ciphertext = ?, iv = ?, revision = ?, updated_at = ?
+           WHERE user_id = ? AND revision = ?`,
+        )
+        .bind(
+          change.ciphertext,
+          change.iv,
+          change.nextRevision,
+          change.updatedAt,
+          change.userId,
+          change.expectedRevision,
+        ),
+      this.db
+        .prepare(
+          `UPDATE users SET salt = ?, kdf_iterations = ?, auth_hash = ? WHERE id = ? AND ${applied}`,
+        )
+        .bind(change.salt, change.iterations, change.authHash, change.userId, ...marker),
+      this.db
+        .prepare(`DELETE FROM sessions WHERE user_id = ? AND ${applied}`)
+        .bind(change.userId, ...marker),
+    ]);
+    return (results[0]?.meta?.changes ?? 0) === 1;
   }
 
   async insertSession(session: SessionRow): Promise<void> {

@@ -138,7 +138,13 @@ export interface AccountRecord {
   vault: EncryptedBlob;
   revision: number;
   updatedAt: string;
+  /** The sync session token. Held in memory only while the vault is unlocked. */
   sessionToken: string | null;
+  /**
+   * The session token as it is stored on disk: encrypted with the vault key, so a copy of the
+   * browser's storage cannot be used to reach the server without the master password.
+   */
+  sessionTokenEnc?: EncryptedBlob | null;
   pendingSync: boolean;
   lastSyncedAt: string | null;
 }

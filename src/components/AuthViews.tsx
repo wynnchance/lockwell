@@ -1,6 +1,5 @@
 import { useState } from "react";
-import { measurePassword } from "../lib/generator";
-import { StrengthMeter } from "./StrengthMeter";
+import { MasterPasswordMeter, useMasterPasswordStrength } from "./MasterPasswordMeter";
 
 export function WelcomeView({
   onLogin,
@@ -66,7 +65,7 @@ export function RegisterView({
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [inviteCode, setInviteCode] = useState("");
-  const strength = measurePassword(password);
+  const { strength, tooWeak } = useMasterPasswordStrength(password, email);
 
   return (
     <div className="auth-page">
@@ -107,7 +106,7 @@ export function RegisterView({
             minLength={12}
           />
         </label>
-        <StrengthMeter password={password} />
+        <MasterPasswordMeter password={password} strength={strength} />
         <label className="field">
           <span>Confirm master password</span>
           <input
@@ -131,13 +130,10 @@ export function RegisterView({
         {password && confirm && password !== confirm ? (
           <div className="banner error">Passwords do not match</div>
         ) : null}
-        {password && strength.score < 2 ? (
-          <div className="banner warn">Use a longer master password. This one is easy to guess.</div>
-        ) : null}
         <button
           className="btn btn-primary full"
           type="submit"
-          disabled={busy || password !== confirm || password.length < 12}
+          disabled={busy || password !== confirm || password.length < 12 || !strength || tooWeak}
         >
           {busy ? "Deriving keys locally…" : "Create encrypted vault"}
         </button>
@@ -285,6 +281,7 @@ export function RecoverView({
   const [kitFile, setKitFile] = useState<File | null>(null);
   const [newPassword, setNewPassword] = useState("");
   const [confirm, setConfirm] = useState("");
+  const { strength, tooWeak } = useMasterPasswordStrength(newPassword, email);
   return (
     <div className="auth-page">
       <form
@@ -335,9 +332,11 @@ export function RecoverView({
             value={newPassword}
             onChange={(event) => setNewPassword(event.target.value)}
             minLength={12}
+            autoComplete="new-password"
             required
           />
         </label>
+        <MasterPasswordMeter password={newPassword} strength={strength} />
         <label className="field">
           <span>Confirm new master password</span>
           <input
@@ -350,7 +349,7 @@ export function RecoverView({
         <button
           className="btn btn-primary full"
           type="submit"
-          disabled={busy || newPassword.length < 12 || newPassword !== confirm}
+          disabled={busy || newPassword.length < 12 || newPassword !== confirm || !strength || tooWeak}
         >
           {busy ? "Recovering locally…" : "Recover and set a new password"}
         </button>

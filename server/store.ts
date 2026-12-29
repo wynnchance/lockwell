@@ -22,6 +22,18 @@ export interface RecoveryEnvelope {
   updatedAt: string;
 }
 
+export interface CredentialChange {
+  userId: string;
+  ciphertext: string;
+  iv: string;
+  expectedRevision: number;
+  nextRevision: number;
+  updatedAt: string;
+  salt: string;
+  iterations: number;
+  authHash: string;
+}
+
 export interface VaultRow {
   user_id: string;
   ciphertext: string;
@@ -58,6 +70,12 @@ export interface LockwellStore {
     nextRevision: number,
     updatedAt: string,
   ): Promise<boolean>;
+  /**
+   * Replaces the vault, the login credentials, and all sessions as one step. Either all of it
+   * happens or none of it does, so a failure can never leave a vault encrypted under a new
+   * password next to the old login. Returns false if the vault revision did not match.
+   */
+  replaceVaultAndAuth(change: CredentialChange): Promise<boolean>;
   insertSession(session: SessionRow): Promise<void>;
   getSession(tokenHash: string): Promise<SessionRow | null>;
   deleteSession(tokenHash: string): Promise<void>;

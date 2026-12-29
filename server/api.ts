@@ -257,36 +257,26 @@ export async function handleApi(request: Request, ctx: ApiContext): Promise<Resp
         return json({ error: "Recovery failed" }, 401);
       }
       const currentVault = await ctx.store.getVault(user.id);
-      const updatedAt = nowIso();
-      const nextRevision = (currentVault?.revision ?? 0) + 1;
-      if (currentVault) {
-        const updated = await ctx.store.updateVaultIfRevision(
-          user.id,
-          vault.ciphertext,
-          vault.iv,
-          currentVault.revision,
-          nextRevision,
-          updatedAt,
-        );
-        if (!updated) {
-          return json({ error: "Vault was updated on another device" }, 409);
-        }
-      } else {
-        await ctx.store.insertVault({
-          user_id: user.id,
-          ciphertext: vault.ciphertext,
-          iv: vault.iv,
-          revision: nextRevision,
-          updated_at: updatedAt,
-        });
+      if (!currentVault) {
+        return json({ error: "Vault is missing" }, 500);
       }
-      await ctx.store.updateUserAuth(
-        user.id,
-        newSalt,
-        newKdfIterations,
-        await hashSecret(newAuthVerifier, ctx.pepper),
-      );
-      await ctx.store.deleteUserSessions(user.id);
+      const updatedAt = nowIso();
+      const nextRevision = currentVault.revision + 1;
+      // Vault, login, and sessions change together or not at all.
+      const replaced = await ctx.store.replaceVaultAndAuth({
+        userId: user.id,
+        ciphertext: vault.ciphertext,
+        iv: vault.iv,
+        expectedRevision: currentVault.revision,
+        nextRevision,
+        updatedAt,
+        salt: newSalt,
+        iterations: newKdfIterations,
+        authHash: await hashSecret(newAuthVerifier, ctx.pepper),
+      });
+      if (!replaced) {
+        return json({ error: "Vault was updated on another device" }, 409);
+      }
       const token = await issueSession(ctx.store, ctx.pepper, user.id);
       return json({
         token,
@@ -559,14 +549,18 @@ export async function handleApi(request: Request, ctx: ApiContext): Promise<Resp
         );
       }
       const updatedAt = nowIso();
-      const updated = await ctx.store.updateVaultIfRevision(
-        user.id,
-        vaultBody.ciphertext,
-        vaultBody.iv,
+      // Vault, login, and sessions change together or not at all.
+      const updated = await ctx.store.replaceVaultAndAuth({
+        userId: user.id,
+        ciphertext: vaultBody.ciphertext,
+        iv: vaultBody.iv,
         expectedRevision,
-        result.nextRevision,
+        nextRevision: result.nextRevision,
         updatedAt,
-      );
+        salt: newSalt,
+        iterations: newKdfIterations,
+        authHash: await hashSecret(newAuthVerifier, ctx.pepper),
+      });
       if (!updated) {
         const current = await ctx.store.getVault(user.id);
         return json(
@@ -577,13 +571,6 @@ export async function handleApi(request: Request, ctx: ApiContext): Promise<Resp
           409,
         );
       }
-      await ctx.store.updateUserAuth(
-        user.id,
-        newSalt,
-        newKdfIterations,
-        await hashSecret(newAuthVerifier, ctx.pepper),
-      );
-      await ctx.store.deleteUserSessions(user.id);
       const token = await issueSession(ctx.store, ctx.pepper, user.id);
       return json({
         token,

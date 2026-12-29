@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { decryptVault, deriveSecrets, encryptVault, generateSalt } from "../src/lib/crypto.ts";
-import { loadAccount, saveAccount } from "../src/lib/idb.ts";
+import { loadAccount, saveAccount, setSessionTokenKey } from "../src/lib/idb.ts";
 import {
   encryptAndCache,
   pullVault,
@@ -19,6 +19,7 @@ describe("sync races and remote validation", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+    setSessionTokenKey(null);
   });
 
   it("serializes overlapping saves so a slower earlier write cannot replace a newer vault", async () => {
@@ -27,6 +28,8 @@ describe("sync races and remote validation", () => {
     const first = vaultWith("First", "one");
     const second = vaultWith("Second", "two");
     const blob = await encryptVault(secrets.encryptionKey, emptyVault());
+    // An unlocked vault: the session token is stored encrypted with this key.
+    setSessionTokenKey(secrets.encryptionKey);
     const account: AccountRecord = {
       email: "race@example.com",
       salt: "c2FsdA==",

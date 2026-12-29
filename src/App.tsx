@@ -41,8 +41,10 @@ import {
   loadAccount,
   loadActiveAccount,
   loadQuarantine,
+  revealSessionToken,
   saveAccount,
   saveQuarantine,
+  setSessionTokenKey,
 } from "./lib/idb";
 import { decideLoginVault } from "./lib/loginReconcile";
 import { buildQuarantineRecord, type QuarantineRecord } from "./lib/quarantine";
@@ -169,6 +171,8 @@ export function App() {
     setShowHistory(false);
     setRevealPassword(false);
     setNeedsReauth(false);
+    setReauthPassword("");
+    setSessionTokenKey(null);
     terminateKdfWorker();
     if (accountRef.current) {
       setScreen("unlock");
@@ -183,7 +187,7 @@ export function App() {
   const handleAuthExpired = useCallback(async () => {
     const current = accountRef.current;
     if (current) {
-      const next = { ...current, sessionToken: null };
+      const next = { ...current, sessionToken: null, sessionTokenEnc: null };
       await saveAccount(next);
       accountRef.current = next;
       setAccount(next);
@@ -388,13 +392,17 @@ export function App() {
   }, [screen]);
 
   async function finishOpenVault(
-    record: AccountRecord,
+    stored: AccountRecord,
     key: CryptoKey,
     verifier: string,
     vaultData: VaultData,
   ) {
     resumeVaultWrites();
+    // From here the session token can be read from, and written to, encrypted storage.
+    setSessionTokenKey(key);
+    const record = await revealSessionToken(stored);
     await saveAccount(record);
+    accountRef.current = record;
     setAccount(record);
     setEncryptionKey(key);
     setAuthVerifier(verifier);
@@ -404,7 +412,8 @@ export function App() {
     setVault(nextVault);
     vaultRef.current = nextVault;
     setPendingImport(null);
-    setNeedsReauth(false);
+    // Without a session token nothing can sync, so ask for the master password again.
+    setNeedsReauth(!record.sessionToken);
     setQuarantine(await loadQuarantine(record.email));
     markActive();
     setScreen("vault");
@@ -618,7 +627,7 @@ export function App() {
     await copySecret(value, vault.settings.clipboardClearSeconds);
     showToast(
       vault.settings.clipboardClearSeconds
-        ? `${label} copied · clipboard clears in ${vault.settings.clipboardClearSeconds}s`
+        ? `${label} copied · clears in ${vault.settings.clipboardClearSeconds}s, or when you return to Lockwell`
         : `${label} copied`,
     );
   }
@@ -1342,30 +1351,52 @@ export function App() {
             }
             const salt = generateSalt();
             const next = await deriveSecretsOffMainThread(nextPassword, salt, KDF_ITERATIONS);
-            const blob = await encryptVault(next.encryptionKey, vault);
-            const result = await changeRemotePassword(account.sessionToken, {
-              authVerifier: current.authVerifier,
-              newSalt: bytesToBase64(salt),
-              newKdfIterations: KDF_ITERATIONS,
-              newAuthVerifier: next.authVerifier,
-              vault: blob,
-              expectedRevision: account.revision,
+            // Hold the vault lock so no save or sync can slip in between reading the vault and
+            // replacing it, and re-encrypt the newest copy rather than what this screen last drew.
+            await runExclusive(async () => {
+              const currentAccount = accountRef.current;
+              const currentKey = keyRef.current;
+              const currentVault = vaultRef.current;
+              if (!currentAccount?.sessionToken || !currentKey || !currentVault) {
+                throw new Error("Sign in online to change the master password");
+              }
+              const latest = await loadLatestVault(currentAccount, currentKey, currentVault);
+              if (latest.account.pendingSync) {
+                throw new Error(
+                  "This device has changes that have not synced yet. Wait for sync to finish, then try again.",
+                );
+              }
+              const blob = await encryptVault(next.encryptionKey, latest.vault);
+              const result = await changeRemotePassword(currentAccount.sessionToken, {
+                authVerifier: current.authVerifier,
+                newSalt: bytesToBase64(salt),
+                newKdfIterations: KDF_ITERATIONS,
+                newAuthVerifier: next.authVerifier,
+                vault: blob,
+                expectedRevision: latest.account.revision,
+              });
+              const record: AccountRecord = {
+                email: result.email,
+                salt: result.salt,
+                kdfIterations: result.kdfIterations,
+                vault: { iv: result.vault.iv, ciphertext: result.vault.ciphertext },
+                revision: result.vault.revision,
+                updatedAt: result.vault.updatedAt,
+                sessionToken: result.token,
+                pendingSync: false,
+                lastSyncedAt: new Date().toISOString(),
+              };
+              // The new session token is stored under the new key.
+              setSessionTokenKey(next.encryptionKey);
+              await saveAccount(record);
+              accountRef.current = record;
+              keyRef.current = next.encryptionKey;
+              vaultRef.current = latest.vault;
+              setAccount(record);
+              setVault(latest.vault);
+              setEncryptionKey(next.encryptionKey);
+              setAuthVerifier(next.authVerifier);
             });
-            const record: AccountRecord = {
-              email: result.email,
-              salt: result.salt,
-              kdfIterations: result.kdfIterations,
-              vault: { iv: result.vault.iv, ciphertext: result.vault.ciphertext },
-              revision: result.vault.revision,
-              updatedAt: result.vault.updatedAt,
-              sessionToken: result.token,
-              pendingSync: false,
-              lastSyncedAt: new Date().toISOString(),
-            };
-            await saveAccount(record);
-            setAccount(record);
-            setEncryptionKey(next.encryptionKey);
-            setAuthVerifier(next.authVerifier);
           }}
           onExport={async (password) => {
             const check = await deriveSecretsOffMainThread(

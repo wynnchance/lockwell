@@ -1,5 +1,42 @@
-import type { AccountRecord } from "./types";
+import { decryptBytes, encryptBytes } from "./crypto";
+import { utf8Decode, utf8Encode } from "./encoding";
+import type { AccountRecord, EncryptedBlob } from "./types";
 import type { QuarantineRecord } from "./quarantine";
+
+// The vault key, held only while the vault is unlocked. The session token is written to disk
+// encrypted with it and is never stored in the clear.
+let sessionTokenKey: CryptoKey | null = null;
+
+export function setSessionTokenKey(key: CryptoKey | null): void {
+  sessionTokenKey = key;
+}
+
+async function sealSessionToken(token: string): Promise<EncryptedBlob | null> {
+  if (!sessionTokenKey) {
+    return null;
+  }
+  return encryptBytes(sessionTokenKey, utf8Encode(token));
+}
+
+/**
+ * Turns a stored record into its in-memory form. With the vault unlocked the token is decrypted;
+ * while locked the record keeps only the encrypted token.
+ */
+export async function revealSessionToken(record: AccountRecord): Promise<AccountRecord> {
+  if (record.sessionToken) {
+    // In memory already, or a record written by an older version. It is encrypted on next save.
+    return { ...record, sessionTokenEnc: null };
+  }
+  if (!record.sessionTokenEnc || !sessionTokenKey) {
+    return record;
+  }
+  try {
+    const token = utf8Decode(await decryptBytes(sessionTokenKey, record.sessionTokenEnc));
+    return { ...record, sessionToken: token, sessionTokenEnc: null };
+  } catch {
+    return { ...record, sessionToken: null, sessionTokenEnc: null };
+  }
+}
 
 const DB_NAME = "lockwell";
 const DB_VERSION = 1;
@@ -38,13 +75,27 @@ export async function saveAccount(
   record: AccountRecord,
   options: { activate?: boolean } = {},
 ): Promise<void> {
+  // Encrypt before opening the transaction: IndexedDB closes a transaction that waits on
+  // anything else.
+  const sealed = record.sessionToken ? await sealSessionToken(record.sessionToken) : null;
   const db = await openDb();
   try {
     const tx = db.transaction([STORE, META], "readwrite");
-    const stored = { ...record, email: normalizeEmail(record.email) };
-    tx.objectStore(STORE).put(stored);
+    const email = normalizeEmail(record.email);
+    const accounts = tx.objectStore(STORE);
+    const write = (sessionTokenEnc: EncryptedBlob | null) => {
+      accounts.put({ ...record, email, sessionToken: null, sessionTokenEnc });
+    };
+    if (record.sessionToken && !sealed) {
+      // A save that lands just after the vault locked. The token cannot be encrypted now, so
+      // keep whatever encrypted token is already stored instead of writing it in the clear.
+      const existing = accounts.get(email) as IDBRequest<AccountRecord | undefined>;
+      existing.onsuccess = () => write(existing.result?.sessionTokenEnc ?? null);
+    } else {
+      write(record.sessionToken ? sealed : (record.sessionTokenEnc ?? null));
+    }
     if (options.activate !== false) {
-      tx.objectStore(META).put(stored.email, "activeEmail");
+      tx.objectStore(META).put(email, "activeEmail");
     }
     await new Promise<void>((resolve, reject) => {
       tx.oncomplete = () => resolve();
@@ -62,7 +113,7 @@ export async function loadAccount(email: string): Promise<AccountRecord | null> 
     const record = await requestToPromise(
       tx.objectStore(STORE).get(normalizeEmail(email)) as IDBRequest<AccountRecord | undefined>,
     );
-    return record ?? null;
+    return record ? await revealSessionToken(record) : null;
   } finally {
     db.close();
   }
@@ -81,7 +132,7 @@ export async function loadActiveAccount(): Promise<AccountRecord | null> {
     const record = await requestToPromise(
       tx.objectStore(STORE).get(email) as IDBRequest<AccountRecord | undefined>,
     );
-    return record ?? null;
+    return record ? await revealSessionToken(record) : null;
   } finally {
     db.close();
   }
@@ -92,7 +143,7 @@ export async function clearActiveSession(): Promise<void> {
   if (!account) {
     return;
   }
-  await saveAccount({ ...account, sessionToken: null });
+  await saveAccount({ ...account, sessionToken: null, sessionTokenEnc: null });
 }
 
 export async function deactivateActiveAccount(): Promise<void> {
@@ -105,6 +156,7 @@ export async function deactivateActiveAccount(): Promise<void> {
         ...account,
         email: normalizeEmail(account.email),
         sessionToken: null,
+        sessionTokenEnc: null,
       });
     }
     tx.objectStore(META).delete("activeEmail");

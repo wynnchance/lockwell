@@ -1,5 +1,7 @@
 import { useState } from "react";
 import type { ThemePreference, VaultSettings } from "../lib/types";
+import { assertStrongMasterPassword } from "../lib/strength";
+import { MasterPasswordMeter, useMasterPasswordStrength } from "./MasterPasswordMeter";
 
 export function SettingsModal({
   email,
@@ -38,6 +40,7 @@ export function SettingsModal({
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const { strength: nextStrength } = useMasterPasswordStrength(nextPassword, email);
 
   async function run(action: () => Promise<void>, success: string) {
     setBusy(true);
@@ -144,8 +147,10 @@ export function SettingsModal({
             type="password"
             value={nextPassword}
             onChange={(event) => setNextPassword(event.target.value)}
+            autoComplete="new-password"
           />
         </label>
+        <MasterPasswordMeter password={nextPassword} strength={nextStrength} />
         <label className="field">
           <span>Confirm new master password</span>
           <input
@@ -166,6 +171,7 @@ export function SettingsModal({
               if (nextPassword !== confirmPassword) {
                 throw new Error("New passwords do not match");
               }
+              await assertStrongMasterPassword(nextPassword, [email]);
               await onChangePassword(currentPassword, nextPassword);
               setCurrentPassword("");
               setNextPassword("");
