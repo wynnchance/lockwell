@@ -14,6 +14,9 @@ import { applyVaultWrite } from "./sync.js";
 const MIN_KDF_ITERATIONS = 600_000;
 const MAX_BLOB_CHARS = 1_500_000;
 const SESSION_DAYS = 30;
+/** Wrong master-password guesses allowed per account per window, across all IP addresses. */
+export const MAX_FAILED_LOGINS_PER_ACCOUNT = 20;
+const FAILED_LOGIN_WINDOW_MS = 60 * 60 * 1000;
 
 export const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
@@ -407,12 +410,23 @@ export async function handleApi(request: Request, ctx: ApiContext): Promise<Resp
       if (!(await ctx.store.hitRateLimit(`${ctx.clientIp}:login:${email}`, 12, 15 * 60 * 1000))) {
         return json({ error: "Too many attempts. Try again later." }, 429);
       }
+      // Per-account cap, whatever address the guesses come from. While it is reached even the
+      // right password is refused, otherwise an attacker could keep testing guesses. It is
+      // tracked for unknown emails too, so it does not reveal which accounts exist.
+      const failureKey = `login-failures:${email}`;
+      if ((await ctx.store.rateLimitCount(failureKey)) >= MAX_FAILED_LOGINS_PER_ACCOUNT) {
+        return json(
+          { error: "Too many wrong attempts for this account. Try again in up to an hour." },
+          429,
+        );
+      }
       const user = await ctx.store.getUserByEmail(email);
       const dummyHash = await hashSecret("dummy-verifier-value", ctx.pepper);
       const ok = user
         ? await verifySecret(authVerifier, user.auth_hash, ctx.pepper)
         : await verifySecret(authVerifier, dummyHash, ctx.pepper);
       if (!user || !ok) {
+        await ctx.store.hitRateLimit(failureKey, MAX_FAILED_LOGINS_PER_ACCOUNT, FAILED_LOGIN_WINDOW_MS);
         return json({ error: "Invalid email or master password" }, 401);
       }
       const vault = await ctx.store.getVault(user.id);

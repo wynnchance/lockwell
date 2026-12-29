@@ -78,6 +78,10 @@ Environment variables:
 
 A deployed server is closed to new sign-ups by default. Set `LOCKWELL_INVITE_CODE` to let invited people register: they enter the code on the Create a vault screen. Remove the code once everyone is in and registration closes again. Existing accounts are not affected either way. Local development (`npm run dev`) stays open.
 
+## Sign-in limits
+
+Two limits apply to sign-in. Each IP address gets 12 attempts per account every 15 minutes. Each account also allows 20 wrong master-password guesses per hour in total, from any address. When the account limit is reached, sign-in is refused for up to an hour, even with the right password. Devices that already hold the vault can still unlock it during that time.
+
 ## Tests
 
 ```bash

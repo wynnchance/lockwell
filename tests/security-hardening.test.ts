@@ -2,7 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { deriveSecrets, encryptVault, generateSalt } from "../src/lib/crypto.ts";
 import { bytesToBase64 } from "../src/lib/encoding.ts";
 import { emptyVault, KDF_ITERATIONS } from "../src/lib/types.ts";
-import { registrationPolicy, type RegistrationPolicy } from "../server/api.ts";
+import {
+  MAX_FAILED_LOGINS_PER_ACCOUNT,
+  handleApi,
+  registrationPolicy,
+  type RegistrationPolicy,
+} from "../server/api.ts";
 import { createServer } from "../server/index.ts";
 import { isValidEmail } from "../server/auth.ts";
 import { jsonFetch, withServer } from "./helpers.ts";
@@ -24,11 +29,12 @@ async function register(baseUrl: string, email: string, password: string) {
   return { token: payload.token as string, secrets, blob };
 }
 
-describe("security hardening", () => {
-  afterEach(() => {
-    vi.unstubAllEnvs();
-  });
+// Applies to every test in this file: several of them change environment variables.
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
+describe("security hardening", () => {
   it("does not let a session token alone set a recovery key and take over the account", async () => {
     await withServer(async (baseUrl) => {
       const email = "owner@example.com";
@@ -218,5 +224,78 @@ describe("registration policy", () => {
     await withPolicy(undefined, async (baseUrl) => {
       expect(await tryRegister(baseUrl, "a@example.com", invite)).toBe(201);
     });
+  });
+});
+
+describe("per-account failed login cap", () => {
+  function fromIp(store: Parameters<typeof handleApi>[1]["store"], ip: string, body: unknown) {
+    return handleApi(
+      new Request("https://lockwell.test/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+      { store, pepper: "test-pepper", clientIp: ip, registration: { mode: "open" } },
+    );
+  }
+
+  it("locks an account after 20 wrong guesses spread across many addresses", async () => {
+    const { app, db } = createServer({ dbPath: ":memory:", pepper: "test-pepper" });
+    await new Promise<void>((resolve) => app.listen(0, "127.0.0.1", () => resolve()));
+    const { port } = app.address() as { port: number };
+    try {
+      const email = "capped@example.com";
+      const owner = await register(`http://127.0.0.1:${port}`, email, "capped-master-password");
+      const good = { email, authVerifier: owner.secrets.authVerifier };
+
+      for (let attempt = 1; attempt <= MAX_FAILED_LOGINS_PER_ACCOUNT; attempt += 1) {
+        const response = await fromIp(db, `10.0.0.${attempt}`, { email, authVerifier: "d3Jvbmc=" });
+        expect(response.status).toBe(401);
+        if (attempt === MAX_FAILED_LOGINS_PER_ACCOUNT - 1) {
+          // One guess short of the cap, the owner can still sign in.
+          expect((await fromIp(db, "192.168.1.1", good)).status).toBe(200);
+        }
+      }
+
+      // A fresh address is refused, and so is the right password.
+      expect((await fromIp(db, "10.9.9.9", { email, authVerifier: "d3Jvbmc=" })).status).toBe(429);
+      expect((await fromIp(db, "192.168.1.1", good)).status).toBe(429);
+
+      // Other accounts are unaffected.
+      const other = await register(`http://127.0.0.1:${port}`, "other@example.com", "other-master-password");
+      expect(
+        (await fromIp(db, "192.168.1.1", { email: "other@example.com", authVerifier: other.secrets.authVerifier }))
+          .status,
+      ).toBe(200);
+
+      // The lock clears by itself when the hour is up.
+      db.sqlite
+        .prepare("UPDATE rate_limits SET reset_at = ? WHERE key = ?")
+        .run(Date.now() - 1, `login-failures:${email}`);
+      expect((await fromIp(db, "192.168.1.1", good)).status).toBe(200);
+    } finally {
+      await new Promise<void>((resolve) => app.close(() => resolve()));
+      db.close();
+    }
+  });
+
+  it("does not count successful sign-ins toward the cap", async () => {
+    const { app, db } = createServer({ dbPath: ":memory:", pepper: "test-pepper" });
+    await new Promise<void>((resolve) => app.listen(0, "127.0.0.1", () => resolve()));
+    const { port } = app.address() as { port: number };
+    try {
+      const email = "steady@example.com";
+      const owner = await register(`http://127.0.0.1:${port}`, email, "steady-master-password");
+      for (let attempt = 1; attempt <= MAX_FAILED_LOGINS_PER_ACCOUNT + 5; attempt += 1) {
+        const response = await fromIp(db, `10.1.${attempt}.1`, {
+          email,
+          authVerifier: owner.secrets.authVerifier,
+        });
+        expect(response.status).toBe(200);
+      }
+    } finally {
+      await new Promise<void>((resolve) => app.close(() => resolve()));
+      db.close();
+    }
   });
 });

@@ -162,4 +162,12 @@ export class D1Store implements LockwellStore {
     await this.db.prepare("UPDATE rate_limits SET count = count + 1 WHERE key = ?").bind(key).run();
     return true;
   }
+
+  async rateLimitCount(key: string): Promise<number> {
+    const existing = await this.db
+      .prepare("SELECT count, reset_at FROM rate_limits WHERE key = ?")
+      .bind(key)
+      .first<{ count: number; reset_at: number }>();
+    return existing && existing.reset_at >= Date.now() ? existing.count : 0;
+  }
 }
