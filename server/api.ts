@@ -5,6 +5,7 @@ import {
   isValidEmail,
   normalizeEmail,
   randomToken,
+  timingSafeEqual,
   verifySecret,
 } from "./auth.js";
 import type { LockwellStore, UserRow } from "./store.js";
@@ -14,20 +15,62 @@ const MIN_KDF_ITERATIONS = 600_000;
 const MAX_BLOB_CHARS = 1_500_000;
 const SESSION_DAYS = 30;
 
-const SECURITY_HEADERS: Record<string, string> = {
+export const MAX_BODY_BYTES = 4 * 1024 * 1024;
+
+/** Headers for every response, including the app page and its assets. */
+export const DOCUMENT_SECURITY_HEADERS: Record<string, string> = {
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
   "X-Frame-Options": "DENY",
   "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+  "Strict-Transport-Security": "max-age=31536000",
   "Content-Security-Policy":
     "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+};
+
+const SECURITY_HEADERS: Record<string, string> = {
+  ...DOCUMENT_SECURITY_HEADERS,
   "Cache-Control": "no-store",
 };
+
+export const MIN_INVITE_CODE_LENGTH = 16;
+
+export type RegistrationPolicy =
+  | { mode: "open" }
+  | { mode: "invite"; code: string }
+  | { mode: "closed"; reason: string };
+
+/**
+ * Decides who may create an account.
+ * - LOCKWELL_INVITE_CODE set: new accounts need that code.
+ * - LOCKWELL_OPEN_REGISTRATION=1: anyone may register.
+ * - Neither: use the fallback, which is "closed" for any real deployment.
+ */
+export function registrationPolicy(
+  settings: { inviteCode?: string | null; openRegistration?: string | null },
+  fallback: "open" | "closed",
+): RegistrationPolicy {
+  const code = settings.inviteCode?.trim();
+  if (code) {
+    if (code.length < MIN_INVITE_CODE_LENGTH) {
+      return {
+        mode: "closed",
+        reason: `Registration is closed: the server's invite code must be at least ${MIN_INVITE_CODE_LENGTH} characters.`,
+      };
+    }
+    return { mode: "invite", code };
+  }
+  if (settings.openRegistration === "1" || fallback === "open") {
+    return { mode: "open" };
+  }
+  return { mode: "closed", reason: "Registration is closed on this server." };
+}
 
 export interface ApiContext {
   store: LockwellStore;
   pepper: string;
   clientIp: string;
+  registration: RegistrationPolicy;
 }
 
 function nowIso(): string {
@@ -85,6 +128,7 @@ function readBearer(request: Request): string | null {
 async function issueSession(store: LockwellStore, pepper: string, userId: string): Promise<string> {
   const token = randomToken();
   const created = new Date();
+  await store.deleteExpiredSessions(created.toISOString());
   const expires = new Date(created.getTime() + SESSION_DAYS * 24 * 60 * 60 * 1000);
   await store.insertSession({
     token_hash: await hashToken(token, pepper),
@@ -124,6 +168,11 @@ export async function handleApi(request: Request, ctx: ApiContext): Promise<Resp
   const method = request.method.toUpperCase();
 
   try {
+    const declaredLength = Number(request.headers.get("content-length") ?? "0");
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_BODY_BYTES) {
+      return json({ error: "Request is too large" }, 413);
+    }
+
     if (method === "GET" && path === "/api/health") {
       return json({ ok: true, service: "lockwell" });
     }
@@ -137,25 +186,37 @@ export async function handleApi(request: Request, ctx: ApiContext): Promise<Resp
       if (!(await ctx.store.hitRateLimit(`${ctx.clientIp}:recovery-prelogin:${email}`, 20, 15 * 60 * 1000))) {
         return json({ error: "Too many attempts. Try again later." }, 429);
       }
+      // Only the KDF parameters are public. The encrypted recovery copy is released by
+      // /api/auth/recovery/vault once the caller proves it holds the recovery key, and an
+      // unknown account gets a stable dummy salt so this endpoint does not reveal who has a kit.
       const user = await ctx.store.getUserByEmail(email);
-      if (!user?.recovery_salt || !user.recovery_iv || !user.recovery_ciphertext) {
-        return json({
-          enabled: false,
-          salt: await dummySaltForEmail(email, ctx.pepper),
-          kdfIterations: MIN_KDF_ITERATIONS,
-          vault: null,
-        });
+      const hasKit = Boolean(user?.recovery_salt && user.recovery_iv && user.recovery_ciphertext);
+      return json({
+        salt: hasKit ? user!.recovery_salt : await dummySaltForEmail(email, ctx.pepper, "recovery"),
+        kdfIterations: hasKit ? (user!.recovery_iterations ?? MIN_KDF_ITERATIONS) : MIN_KDF_ITERATIONS,
+      });
+    }
+
+    if (method === "POST" && path === "/api/auth/recovery/vault") {
+      const body = await readJson(request);
+      const email = normalizeEmail(String(body.email ?? ""));
+      const recoveryVerifier = body.recoveryVerifier;
+      if (!isValidEmail(email) || typeof recoveryVerifier !== "string") {
+        return json({ error: "Recovery failed" }, 400);
+      }
+      if (!(await ctx.store.hitRateLimit(`${ctx.clientIp}:recovery-vault:${email}`, 8, 15 * 60 * 1000))) {
+        return json({ error: "Too many attempts. Try again later." }, 429);
+      }
+      const user = await ctx.store.getUserByEmail(email);
+      const dummyHash = await hashSecret("dummy-recovery-verifier", ctx.pepper);
+      const ok = await verifySecret(recoveryVerifier, user?.recovery_auth_hash ?? dummyHash, ctx.pepper);
+      if (!user?.recovery_auth_hash || !user.recovery_iv || !user.recovery_ciphertext || !ok) {
+        return json({ error: "Recovery failed" }, 401);
       }
       return json({
-        enabled: true,
-        salt: user.recovery_salt,
-        kdfIterations: user.recovery_iterations ?? MIN_KDF_ITERATIONS,
-        vault: {
-          iv: user.recovery_iv,
-          ciphertext: user.recovery_ciphertext,
-          revision: 0,
-          updatedAt: user.recovery_updated_at,
-        },
+        iv: user.recovery_iv,
+        ciphertext: user.recovery_ciphertext,
+        updatedAt: user.recovery_updated_at,
       });
     }
 
@@ -266,6 +327,20 @@ export async function handleApi(request: Request, ctx: ApiContext): Promise<Resp
       }
       if (!(await ctx.store.hitRateLimit(`${ctx.clientIp}:register`, 10, 15 * 60 * 1000))) {
         return json({ error: "Too many attempts. Try again later." }, 429);
+      }
+      if (ctx.registration.mode === "closed") {
+        return json({ error: ctx.registration.reason }, 403);
+      }
+      if (ctx.registration.mode === "invite") {
+        const supplied = typeof body.inviteCode === "string" ? body.inviteCode.trim() : "";
+        // Compare keyed hashes so the check takes the same time whatever was supplied.
+        const [expected, actual] = await Promise.all([
+          hashSecret(ctx.registration.code, ctx.pepper),
+          hashSecret(supplied, ctx.pepper),
+        ]);
+        if (!supplied || !timingSafeEqual(expected, actual)) {
+          return json({ error: "A valid invite code is required to create an account." }, 403);
+        }
       }
       if (
         !isBase64(salt) ||
@@ -517,8 +592,10 @@ export async function handleApi(request: Request, ctx: ApiContext): Promise<Resp
       const salt = body.salt;
       const kdfIterations = Number(body.kdfIterations);
       const authVerifier = body.authVerifier;
+      const currentAuthVerifier = body.currentAuthVerifier;
       const vault = body.vault as { iv?: unknown; ciphertext?: unknown } | undefined;
       if (
+        typeof currentAuthVerifier !== "string" ||
         !isBase64(salt) ||
         !isBase64(authVerifier) ||
         !isBase64(vault?.iv) ||
@@ -528,6 +605,14 @@ export async function handleApi(request: Request, ctx: ApiContext): Promise<Resp
       }
       if (!Number.isInteger(kdfIterations) || kdfIterations < MIN_KDF_ITERATIONS) {
         return json({ error: "KDF parameters are too weak" }, 400);
+      }
+      // A recovery key can reset the master password, so a session token alone must not be
+      // able to set one. Require proof of the current master password as well.
+      if (!(await ctx.store.hitRateLimit(`${ctx.clientIp}:set-recovery:${user.id}`, 8, 15 * 60 * 1000))) {
+        return json({ error: "Too many attempts. Try again later." }, 429);
+      }
+      if (!(await verifySecret(currentAuthVerifier, user.auth_hash, ctx.pepper))) {
+        return json({ error: "Current master password is incorrect" }, 401);
       }
       await ctx.store.updateUserRecovery(user.id, {
         salt,

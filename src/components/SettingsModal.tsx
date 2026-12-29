@@ -21,7 +21,7 @@ export function SettingsModal({
   onChangePassword: (currentPassword: string, nextPassword: string) => Promise<void>;
   onExport: (password: string) => Promise<void>;
   onImport: (file: File, password: string) => Promise<void>;
-  onCreateRecoveryKit: (password: string) => Promise<void>;
+  onCreateRecoveryKit: (password: string) => Promise<{ recoveryKey: string; print: () => boolean }>;
   onInstall: () => void;
   onLogout: () => void;
   onForget: () => void;
@@ -34,6 +34,7 @@ export function SettingsModal({
   const [importPassword, setImportPassword] = useState("");
   const [importFile, setImportFile] = useState<File | null>(null);
   const [recoveryPassword, setRecoveryPassword] = useState("");
+  const [newKit, setNewKit] = useState<{ recoveryKey: string; print: () => boolean } | null>(null);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -230,9 +231,11 @@ export function SettingsModal({
         <hr style={{ border: 0, borderTop: "1px solid var(--line)", width: "100%" }} />
         <h3>Emergency recovery kit</h3>
         <p className="tiny muted">
-          Creates a recovery key and an encrypted copy of this vault. The key never goes to the
-          server. Anyone with the kit can open the vault, so store it offline. Creating a new kit
-          replaces the previous recovery key.
+          Creates a recovery key and an encrypted copy of this vault. The downloaded file holds only
+          the encrypted copy. The key is shown here once and never goes to the server or into the
+          file, so print it or write it down and keep it apart from the file. Anyone with both can
+          open the vault. Creating a new kit replaces the recovery key stored for online recovery.
+          Older kit files still open with their own keys, so destroy them.
         </p>
         <label className="field">
           <span>Master password to create a recovery kit</span>
@@ -247,11 +250,43 @@ export function SettingsModal({
           type="button"
           disabled={busy}
           onClick={() =>
-            run(() => onCreateRecoveryKit(recoveryPassword), "Recovery kit downloaded")
+            run(async () => {
+              setNewKit(null);
+              setNewKit(await onCreateRecoveryKit(recoveryPassword));
+              setRecoveryPassword("");
+            }, "Recovery kit file downloaded. Save the recovery key below before closing Settings.")
           }
         >
-          Download and print recovery kit
+          Create recovery kit
         </button>
+        {newKit ? (
+          <div className="banner warn stack">
+            <strong>Your recovery key</strong>
+            <div className="mono" style={{ wordBreak: "break-all", userSelect: "all" }}>
+              {newKit.recoveryKey}
+            </div>
+            <div className="tiny">
+              This key is shown only now. Print it or write it down, and store it offline, apart from
+              the kit file. Lockwell cannot show it again.
+            </div>
+            <div className="row wrap">
+              <button
+                className="btn"
+                type="button"
+                onClick={() => {
+                  if (!newKit.print()) {
+                    setError("The browser blocked the print window. Allow pop-ups, or write the key down.");
+                  }
+                }}
+              >
+                Print recovery key
+              </button>
+              <button className="btn btn-ghost" type="button" onClick={() => setNewKit(null)}>
+                I have saved it
+              </button>
+            </div>
+          </div>
+        ) : null}
 
         <hr style={{ border: 0, borderTop: "1px solid var(--line)", width: "100%" }} />
         <button className="btn" type="button" onClick={onInstall}>

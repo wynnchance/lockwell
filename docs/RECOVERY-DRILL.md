@@ -30,9 +30,9 @@ Do this with dummy accounts and dummy passwords only. Do not use real credential
 ## 3. Make a recovery kit and an encrypted backup
 
 1. On the PC, open Settings.
-2. Create a recovery kit. Save the downloaded kit file and the printed recovery key somewhere offline.
+2. Create a recovery kit. Save the downloaded kit file. The recovery key appears on screen once: print it or write it down, and keep it apart from the kit file.
 3. Export an encrypted backup with the dummy master password. Save that file too.
-4. Confirm the recovery kit file does not contain the dummy item passwords in readable text.
+4. Open the kit file in a text editor. Confirm it does not contain the dummy item passwords in readable text, and that it does not contain the recovery key.
 
 ## 4. Go offline and edit
 
@@ -45,7 +45,7 @@ Do this with dummy accounts and dummy passwords only. Do not use real credential
 ## 5. Recover with the kit
 
 1. On a device that does not already have the vault unlocked, choose **Recover with a recovery kit**.
-2. Enter the dummy email, the recovery key, and the kit file.
+2. Enter the dummy email and the recovery key. Try it once with the kit file attached and once without it (online recovery).
 3. Set a new dummy master password, for example `Drill-Master-Recovered-2026`.
 4. Confirm the recovered vault contains the dummy items.
 5. Sign in on the other device with the new dummy master password and confirm the same items appear.

@@ -165,12 +165,18 @@ export class SqliteStore implements LockwellStore {
     this.sqlite.prepare("DELETE FROM sessions WHERE user_id = ?").run(userId);
   }
 
+  async deleteExpiredSessions(nowIso: string): Promise<void> {
+    this.sqlite.prepare("DELETE FROM sessions WHERE expires_at < ?").run(nowIso);
+  }
+
   async hitRateLimit(key: string, limit: number, windowMs: number): Promise<boolean> {
     const now = Date.now();
     const existing = this.sqlite
       .prepare("SELECT count, reset_at FROM rate_limits WHERE key = ?")
       .get(key) as { count: number; reset_at: number } | undefined;
     if (!existing || existing.reset_at < now) {
+      // A new window is starting, so clear out windows that have already ended.
+      this.sqlite.prepare("DELETE FROM rate_limits WHERE reset_at < ?").run(now);
       this.sqlite
         .prepare(
           `INSERT INTO rate_limits (key, count, reset_at) VALUES (?, 1, ?)

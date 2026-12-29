@@ -125,11 +125,15 @@ describe("Lockwell API", () => {
   it("stores only a recovery ciphertext and can reset the master password with the recovery verifier", async () => {
     await withServer(async (baseUrl) => {
       const registered = await registerUser(baseUrl, "recover@example.com", "recover-password-1");
-      const { kit, secrets, salt } = await createRecoveryKit("recover@example.com", registered.vault);
+      const { kit, recoveryKey, secrets, salt } = await createRecoveryKit(
+        "recover@example.com",
+        registered.vault,
+      );
       const saved = await jsonFetch(baseUrl, "/api/account/recovery", {
         method: "POST",
         token: registered.payload.token,
         body: JSON.stringify({
+          currentAuthVerifier: registered.secrets.authVerifier,
           salt: bytesToBase64(salt),
           kdfIterations: KDF_ITERATIONS,
           authVerifier: secrets.authVerifier,
@@ -142,9 +146,35 @@ describe("Lockwell API", () => {
         method: "POST",
         body: JSON.stringify({ email: "recover@example.com" }),
       });
-      expect(prelogin.payload.enabled).toBe(true);
-      expect(JSON.stringify(prelogin.payload)).not.toContain("plain-password-should-never-leak");
-      expect(JSON.stringify(prelogin.payload)).not.toContain(kit.recoveryKey);
+      expect(prelogin.payload.salt).toBe(bytesToBase64(salt));
+      expect(prelogin.payload.vault).toBeUndefined();
+      expect(prelogin.payload.enabled).toBeUndefined();
+      expect(JSON.stringify(prelogin.payload)).not.toContain(kit.cipher.ciphertext);
+      expect(JSON.stringify(prelogin.payload)).not.toContain(recoveryKey);
+
+      // An account with no kit looks the same from outside: a stable salt and nothing else.
+      const unknown = await jsonFetch(baseUrl, "/api/auth/recovery/prelogin", {
+        method: "POST",
+        body: JSON.stringify({ email: "nobody@example.com" }),
+      });
+      expect(Object.keys(unknown.payload).sort()).toEqual(Object.keys(prelogin.payload).sort());
+
+      // The encrypted copy is released only to a caller that proves it holds the recovery key.
+      const wrongKey = await jsonFetch(baseUrl, "/api/auth/recovery/vault", {
+        method: "POST",
+        body: JSON.stringify({ email: "recover@example.com", recoveryVerifier: "bm90LXRoZS1rZXk=" }),
+      });
+      expect(wrongKey.response.status).toBe(401);
+      expect(JSON.stringify(wrongKey.payload)).not.toContain(kit.cipher.ciphertext);
+      const rightKey = await jsonFetch(baseUrl, "/api/auth/recovery/vault", {
+        method: "POST",
+        body: JSON.stringify({
+          email: "recover@example.com",
+          recoveryVerifier: secrets.authVerifier,
+        }),
+      });
+      expect(rightKey.response.status).toBe(200);
+      expect(rightKey.payload.ciphertext).toBe(kit.cipher.ciphertext);
 
       const nextSalt = generateSalt();
       const nextSecrets = await deriveSecrets("recover-password-2", nextSalt, KDF_ITERATIONS);

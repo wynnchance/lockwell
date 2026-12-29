@@ -134,6 +134,10 @@ export class D1Store implements LockwellStore {
     await this.db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(userId).run();
   }
 
+  async deleteExpiredSessions(nowIso: string): Promise<void> {
+    await this.db.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(nowIso).run();
+  }
+
   async hitRateLimit(key: string, limit: number, windowMs: number): Promise<boolean> {
     const now = Date.now();
     const existing = await this.db
@@ -141,6 +145,8 @@ export class D1Store implements LockwellStore {
       .bind(key)
       .first<{ count: number; reset_at: number }>();
     if (!existing || existing.reset_at < now) {
+      // A new window is starting, so clear out windows that have already ended.
+      await this.db.prepare("DELETE FROM rate_limits WHERE reset_at < ?").bind(now).run();
       await this.db
         .prepare(
           `INSERT INTO rate_limits (key, count, reset_at) VALUES (?, 1, ?)
