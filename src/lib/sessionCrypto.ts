@@ -1,5 +1,8 @@
 import {
-  deriveSecrets,
+  deriveAuthKeyBits,
+  deriveEncryptionKeyBits,
+  deriveMasterKeyBits,
+  hashAuthVerifier,
   importEncryptionKey,
 } from "./crypto";
 import { base64ToBytes, bytesToBase64, wipeBytes } from "./encoding";
@@ -24,14 +27,27 @@ function getWorker(): Worker | null {
   return worker;
 }
 
-export async function deriveSecretsOffMainThread(
+/**
+ * Derives the raw vault key and login verifier, off the main thread where possible. The caller
+ * owns the returned key bytes and must wipe them when done.
+ */
+export async function deriveRawSecretsOffMainThread(
   password: string,
   salt: Uint8Array,
   iterations: number,
-): Promise<DerivedSecrets> {
+): Promise<{ encryptionKeyRaw: Uint8Array; authVerifier: string }> {
   const activeWorker = getWorker();
   if (!activeWorker) {
-    return deriveSecrets(password, salt, iterations);
+    const masterKeyBits = await deriveMasterKeyBits(password, salt, iterations);
+    let authKeyBits: Uint8Array | null = null;
+    try {
+      const encryptionKeyRaw = await deriveEncryptionKeyBits(masterKeyBits, salt);
+      authKeyBits = await deriveAuthKeyBits(masterKeyBits, salt);
+      return { encryptionKeyRaw, authVerifier: await hashAuthVerifier(authKeyBits) };
+    } finally {
+      wipeBytes(masterKeyBits);
+      wipeBytes(authKeyBits);
+    }
   }
 
   const id = crypto.randomUUID();
@@ -68,13 +84,26 @@ export async function deriveSecretsOffMainThread(
   if (!result.ok) {
     throw new Error(result.error);
   }
+  return {
+    encryptionKeyRaw: base64ToBytes(result.encryptionKeyRaw),
+    authVerifier: result.authVerifier,
+  };
+}
 
-  const raw = base64ToBytes(result.encryptionKeyRaw);
+export async function deriveSecretsOffMainThread(
+  password: string,
+  salt: Uint8Array,
+  iterations: number,
+): Promise<DerivedSecrets> {
+  const { encryptionKeyRaw, authVerifier } = await deriveRawSecretsOffMainThread(
+    password,
+    salt,
+    iterations,
+  );
   try {
-    const encryptionKey = await importEncryptionKey(raw);
-    return { encryptionKey, authVerifier: result.authVerifier };
+    return { encryptionKey: await importEncryptionKey(encryptionKeyRaw), authVerifier };
   } finally {
-    wipeBytes(raw);
+    wipeBytes(encryptionKeyRaw);
   }
 }
 
