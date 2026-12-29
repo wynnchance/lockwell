@@ -78,6 +78,12 @@ Environment variables:
 
 A deployed server is closed to new sign-ups by default. Set `LOCKWELL_INVITE_CODE` to let invited people register: they enter the code on the Create a vault screen. Remove the code once everyone is in and registration closes again. Existing accounts are not affected either way. Local development (`npm run dev`) stays open.
 
+## Clipboard clearing
+
+Copied passwords are cleared from the clipboard after the delay set in Settings. Browsers only let a page change the clipboard while it is in front, and some only during a click or key press. If Lockwell is in the background when the delay ends, the clear runs the next time you return to it. If you never return, the password stays on the clipboard, so on a shared computer copy something else afterwards.
+
+Where the browser lets Lockwell read the clipboard, it clears only if the copied password is still there. Where it does not, Lockwell clears whatever is on the clipboard.
+
 ## Sign-in limits
 
 Two limits apply to sign-in. Each IP address gets 12 attempts per account every 15 minutes. Each account also allows 20 wrong master-password guesses per hour in total, from any address. When the account limit is reached, sign-in is refused for up to an hour, even with the right password. Devices that already hold the vault can still unlock it during that time.

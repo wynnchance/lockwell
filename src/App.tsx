@@ -627,7 +627,7 @@ export function App() {
     await copySecret(value, vault.settings.clipboardClearSeconds);
     showToast(
       vault.settings.clipboardClearSeconds
-        ? `${label} copied · clipboard clears in ${vault.settings.clipboardClearSeconds}s`
+        ? `${label} copied · clears in ${vault.settings.clipboardClearSeconds}s, or when you return to Lockwell`
         : `${label} copied`,
     );
   }
