@@ -62,6 +62,7 @@ export interface LockwellStore {
   getSession(tokenHash: string): Promise<SessionRow | null>;
   deleteSession(tokenHash: string): Promise<void>;
   deleteUserSessions(userId: string): Promise<void>;
+  deleteExpiredSessions(nowIso: string): Promise<void>;
   hitRateLimit(key: string, limit: number, windowMs: number): Promise<boolean>;
 }
 

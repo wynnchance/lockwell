@@ -10,7 +10,6 @@ import {
   RECOVERY_KIT_FORMAT,
   VAULT_FORMAT_VERSION,
   type DerivedSecrets,
-  type EncryptedBlob,
   type RecoveryKit,
   type VaultData,
 } from "./types";
@@ -56,13 +55,14 @@ export async function createRecoveryKit(
   email: string,
   vault: VaultData,
   recoveryKey = generateRecoveryKey(),
-): Promise<{ kit: RecoveryKit; secrets: DerivedSecrets; salt: Uint8Array }> {
+): Promise<{ kit: RecoveryKit; recoveryKey: string; secrets: DerivedSecrets; salt: Uint8Array }> {
   const salt = generateSalt();
   const secrets = await deriveRecoverySecrets(recoveryKey, salt, KDF_ITERATIONS);
   const blob = await encryptVault(secrets.encryptionKey, vault);
   return {
     salt,
     secrets,
+    recoveryKey,
     kit: {
       format: RECOVERY_KIT_FORMAT,
       version: VAULT_FORMAT_VERSION,
@@ -78,7 +78,6 @@ export async function createRecoveryKit(
         iv: blob.iv,
         ciphertext: blob.ciphertext,
       },
-      recoveryKey,
     },
   };
 }
@@ -91,7 +90,7 @@ export function assertRecoveryKit(value: unknown): RecoveryKit {
   if (kit.format !== RECOVERY_KIT_FORMAT) {
     throw new Error("This file is not a Lockwell recovery kit");
   }
-  if (!kit.recoveryKey || !kit.kdf?.salt || !kit.cipher?.iv || !kit.cipher?.ciphertext) {
+  if (!kit.kdf?.salt || !kit.cipher?.iv || !kit.cipher?.ciphertext) {
     throw new Error("Recovery kit is incomplete");
   }
   if (kit.kdf.iterations < KDF_ITERATIONS) {
@@ -100,7 +99,7 @@ export function assertRecoveryKit(value: unknown): RecoveryKit {
   return kit;
 }
 
-export async function openRecoveryKit(kit: RecoveryKit, recoveryKey = kit.recoveryKey): Promise<VaultData> {
+export async function openRecoveryKit(kit: RecoveryKit, recoveryKey: string): Promise<VaultData> {
   const secrets = await deriveRecoverySecrets(
     recoveryKey,
     base64ToBytes(kit.kdf.salt),
@@ -112,39 +111,37 @@ export async function openRecoveryKit(kit: RecoveryKit, recoveryKey = kit.recove
   });
 }
 
-export async function openRecoveryBlob(
-  recoveryKey: string,
-  salt: string,
-  iterations: number,
-  blob: EncryptedBlob,
-): Promise<{ vault: VaultData; secrets: DerivedSecrets }> {
-  const secrets = await deriveRecoverySecrets(recoveryKey, base64ToBytes(salt), iterations);
-  const vault = await decryptVault(secrets.encryptionKey, blob);
-  return { vault, secrets };
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
-export function recoveryKitPrintHtml(kit: RecoveryKit): string {
+export function recoveryKitPrintHtml(kit: RecoveryKit, recoveryKey: string): string {
   return `<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>Lockwell recovery kit</title>
+    <title>Lockwell recovery key</title>
     <style>
       body { font-family: Georgia, serif; max-width: 720px; margin: 40px auto; color: #1c1915; }
-      code { font-size: 1.2rem; letter-spacing: 0.08em; }
+      code { font-size: 1.2rem; letter-spacing: 0.08em; word-break: break-all; }
       .warn { border: 1px solid #b42318; padding: 12px; }
     </style>
   </head>
   <body>
-    <h1>Lockwell recovery kit</h1>
-    <p>Account: ${kit.email}</p>
-    <p>Created: ${kit.createdAt}</p>
+    <h1>Lockwell recovery key</h1>
+    <p>Account: ${escapeHtml(kit.email)}</p>
+    <p>Created: ${escapeHtml(kit.createdAt)}</p>
     <p>Recovery key:</p>
-    <p><code>${kit.recoveryKey}</code></p>
+    <p><code>${escapeHtml(recoveryKey)}</code></p>
     <div class="warn">
       Anyone with this key and the encrypted recovery file can open the vault.
-      Lockwell cannot recover this key. Store this page somewhere offline and private.
-      The master password is not printed here.
+      Lockwell cannot recover this key. Keep this page offline, and keep it apart from the
+      recovery file. The master password is not printed here.
     </div>
   </body>
 </html>`;

@@ -15,6 +15,7 @@ import {
 } from "./components/AuthViews";
 import {
   changeRemotePassword,
+  fetchRecoveryVault,
   isAuthError,
   loginAccount,
   logoutAccount,
@@ -55,8 +56,6 @@ import {
   assertRecoveryKit,
   createRecoveryKit,
   deriveRecoverySecrets,
-  openRecoveryBlob,
-  openRecoveryKit,
   recoveryKitPrintHtml,
 } from "./lib/recovery";
 import { deriveSecretsOffMainThread, terminateKdfWorker } from "./lib/sessionCrypto";
@@ -101,16 +100,6 @@ type Screen = "boot" | "welcome" | "login" | "register" | "unlock" | "recover" |
 
 function downloadJson(filename: string, data: unknown) {
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  link.click();
-  URL.revokeObjectURL(url);
-}
-
-function downloadText(filename: string, text: string, type: string) {
-  const blob = new Blob([text], { type });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
@@ -789,31 +778,51 @@ export function App() {
             setError("");
             try {
               let recovered: VaultData;
-              let recoveryKey = input.recoveryKey;
-              let recoverySalt = "";
-              let recoveryIterations = KDF_ITERATIONS;
+              let recoverySecrets: Awaited<ReturnType<typeof deriveRecoverySecrets>>;
               if (input.kitFile) {
                 const kit = assertRecoveryKit(JSON.parse(await input.kitFile.text()) as unknown);
-                recoveryKey = recoveryKey || kit.recoveryKey;
-                recoverySalt = kit.kdf.salt;
-                recoveryIterations = kit.kdf.iterations;
-                recovered = normalizeVault(await openRecoveryKit(kit, recoveryKey));
+                // Kit files written by older versions also held the key. New ones never do.
+                const recoveryKey = input.recoveryKey || kit.recoveryKey || "";
+                recoverySecrets = await deriveRecoverySecrets(
+                  recoveryKey,
+                  base64ToBytes(kit.kdf.salt),
+                  kit.kdf.iterations,
+                );
+                recovered = normalizeVault(
+                  await decryptVault(recoverySecrets.encryptionKey, {
+                    iv: kit.cipher.iv,
+                    ciphertext: kit.cipher.ciphertext,
+                  }),
+                );
               } else {
                 const params = await recoveryPrelogin(input.email);
-                if (!params.enabled || !params.salt || !params.vault || !params.kdfIterations) {
-                  throw new Error("No recovery kit is stored for this account. Use the downloaded kit file.");
+                recoverySecrets = await deriveRecoverySecrets(
+                  input.recoveryKey,
+                  base64ToBytes(params.salt),
+                  params.kdfIterations,
+                );
+                let stored;
+                try {
+                  // The server releases the encrypted copy only after the key is proven.
+                  stored = await fetchRecoveryVault({
+                    email: input.email,
+                    recoveryVerifier: recoverySecrets.authVerifier,
+                  });
+                } catch (fetchError) {
+                  if (isAuthError(fetchError)) {
+                    throw new Error(
+                      "That email and recovery key do not match a recovery kit stored online. Check both, or add the downloaded kit file.",
+                    );
+                  }
+                  throw fetchError;
                 }
-                recoverySalt = params.salt;
-                recoveryIterations = params.kdfIterations;
                 recovered = normalizeVault(
-                  (await openRecoveryBlob(recoveryKey, params.salt, params.kdfIterations, params.vault)).vault,
+                  await decryptVault(recoverySecrets.encryptionKey, {
+                    iv: stored.iv,
+                    ciphertext: stored.ciphertext,
+                  }),
                 );
               }
-              const recoverySecrets = await deriveRecoverySecrets(
-                recoveryKey,
-                base64ToBytes(recoverySalt),
-                recoveryIterations,
-              );
               const salt = generateSalt();
               const secrets = await deriveSecretsOffMainThread(input.newPassword, salt, KDF_ITERATIONS);
               const blob = await encryptVault(secrets.encryptionKey, recovered);
@@ -1386,39 +1395,51 @@ export function App() {
             if (check.authVerifier !== authVerifier) {
               throw new Error("Master password is incorrect");
             }
-            const { kit, secrets, salt } = await createRecoveryKit(account.email, vault);
+            const { kit, recoveryKey, secrets, salt } = await createRecoveryKit(account.email, vault);
             if (account.sessionToken) {
               await saveRecoveryEnvelope(account.sessionToken, {
+                currentAuthVerifier: check.authVerifier,
                 salt: bytesToBase64(salt),
                 kdfIterations: KDF_ITERATIONS,
                 authVerifier: secrets.authVerifier,
                 vault: { iv: kit.cipher.iv, ciphertext: kit.cipher.ciphertext },
               });
             }
+            // The file holds only the encrypted copy. The key is shown on screen for the user to
+            // print or write down, and is never written to disk next to the file it unlocks.
             downloadJson(`lockwell-recovery-kit-${new Date().toISOString().slice(0, 10)}.json`, kit);
-            downloadText(
-              `lockwell-recovery-kit-${new Date().toISOString().slice(0, 10)}.html`,
-              recoveryKitPrintHtml(kit),
-              "text/html",
-            );
-            const printed = window.open("", "_blank");
-            if (printed) {
-              printed.document.write(recoveryKitPrintHtml(kit));
-              printed.document.close();
+            try {
+              await persistVault((current) => {
+                const fingerprint = vaultChangeFingerprint(current.items);
+                return {
+                  ...current,
+                  settings: {
+                    ...current.settings,
+                    recoveryKitCreatedAt: kit.createdAt,
+                    recoveryKitFingerprint: fingerprint,
+                    recoveryReminderDismissedFingerprint: fingerprint,
+                    recoveryReminderDismissedAt: kit.createdAt,
+                  },
+                };
+              });
+            } catch {
+              // The kit already exists and the old key is already replaced, so the key must still
+              // be shown. Only the "kit is up to date" reminder state failed to save.
             }
-            await persistVault((current) => {
-              const fingerprint = vaultChangeFingerprint(current.items);
-              return {
-                ...current,
-                settings: {
-                  ...current.settings,
-                  recoveryKitCreatedAt: kit.createdAt,
-                  recoveryKitFingerprint: fingerprint,
-                  recoveryReminderDismissedFingerprint: fingerprint,
-                  recoveryReminderDismissedAt: kit.createdAt,
-                },
-              };
-            });
+            return {
+              recoveryKey,
+              print: () => {
+                const printed = window.open("", "_blank");
+                if (!printed) {
+                  return false;
+                }
+                printed.document.write(recoveryKitPrintHtml(kit, recoveryKey));
+                printed.document.close();
+                printed.focus();
+                printed.print();
+                return true;
+              },
+            };
           }}
           onInstall={() => {
             setShowSettings(false);

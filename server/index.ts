@@ -1,8 +1,8 @@
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { dirname, extname, join, normalize } from "node:path";
+import { dirname, extname, join, normalize, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { handleApi } from "./api.js";
+import { DOCUMENT_SECURITY_HEADERS, MAX_BODY_BYTES, handleApi } from "./api.js";
 import { SqliteStore } from "./sqliteStore.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -26,12 +26,35 @@ export interface CreateServerOptions {
   serveStatic?: boolean;
 }
 
+class BodyTooLargeError extends Error {}
+
 async function readBody(req: IncomingMessage): Promise<Buffer> {
   const chunks: Buffer[] = [];
+  let total = 0;
   for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buffer.byteLength;
+    if (total > MAX_BODY_BYTES) {
+      throw new BodyTooLargeError();
+    }
+    chunks.push(buffer);
   }
   return Buffer.concat(chunks);
+}
+
+const DEV_PEPPER = "lockwell-dev-pepper";
+
+function resolvePepper(explicit: string | undefined): string {
+  const pepper = explicit ?? process.env.LOCKWELL_PEPPER;
+  if (pepper) {
+    return pepper;
+  }
+  if (process.env.NODE_ENV === "production") {
+    throw new Error(
+      "LOCKWELL_PEPPER is not set. Set it to a long random secret before starting Lockwell in production.",
+    );
+  }
+  return DEV_PEPPER;
 }
 
 function toRequest(req: IncomingMessage, body: Buffer): Request {
@@ -63,25 +86,45 @@ async function writeResponse(res: ServerResponse, response: Response): Promise<v
 }
 
 function safeStaticPath(distDir: string, urlPath: string): string | null {
-  const decoded = decodeURIComponent(urlPath.split("?")[0] ?? "/");
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(urlPath.split("?")[0] ?? "/");
+  } catch {
+    return null;
+  }
   const relative = decoded === "/" ? "/index.html" : decoded;
   const resolved = normalize(join(distDir, relative));
-  if (!resolved.startsWith(distDir)) {
+  if (resolved !== distDir && !resolved.startsWith(distDir + sep)) {
     return null;
   }
   return resolved;
 }
 
 export function createServer(options: CreateServerOptions) {
+  const pepper = resolvePepper(options.pepper);
   const store = new SqliteStore(options.dbPath);
-  const pepper = options.pepper ?? process.env.LOCKWELL_PEPPER ?? "lockwell-dev-pepper";
   const distDir = join(__dirname, "..", "dist");
 
   const server = createHttpServer(async (req, res) => {
     try {
       const urlPath = req.url ?? "/";
       if (urlPath.startsWith("/api/")) {
-        const body = await readBody(req);
+        let body: Buffer;
+        try {
+          if (Number(req.headers["content-length"] ?? "0") > MAX_BODY_BYTES) {
+            throw new BodyTooLargeError();
+          }
+          body = await readBody(req);
+        } catch (error) {
+          if (error instanceof BodyTooLargeError) {
+            res.statusCode = 413;
+            res.setHeader("Content-Type", "application/json; charset=utf-8");
+            res.setHeader("Connection", "close");
+            res.end(JSON.stringify({ error: "Request is too large" }));
+            return;
+          }
+          throw error;
+        }
         const request = toRequest(req, body);
         const response = await handleApi(request, {
           store,
@@ -101,7 +144,9 @@ export function createServer(options: CreateServerOptions) {
         if (existsSync(candidate)) {
           res.statusCode = 200;
           res.setHeader("Content-Type", MIME[extname(candidate)] ?? "application/octet-stream");
-          res.setHeader("X-Content-Type-Options", "nosniff");
+          for (const [name, value] of Object.entries(DOCUMENT_SECURITY_HEADERS)) {
+            res.setHeader(name, value);
+          }
           createReadStream(candidate).pipe(res);
           return;
         }

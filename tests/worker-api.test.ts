@@ -152,6 +152,7 @@ describe("Worker D1 API", () => {
       method: "POST",
       token: registered.payload.token,
       body: JSON.stringify({
+        currentAuthVerifier: secrets.authVerifier,
         salt: bytesToBase64(kit.salt),
         kdfIterations: KDF_ITERATIONS,
         authVerifier: kit.secrets.authVerifier,
@@ -160,7 +161,8 @@ describe("Worker D1 API", () => {
     });
     expect(saved.response.status).toBe(200);
     const dump = JSON.stringify(sqlite.prepare("SELECT * FROM users").all());
-    expect(dump).not.toContain(kit.kit.recoveryKey);
+    expect(dump).not.toContain(kit.recoveryKey);
+    expect(dump).not.toContain(kit.recoveryKey.replace(/-/g, ""));
     expect(dump).not.toContain("plain-password-should-never-leak");
     expect(dump).not.toContain(password);
     sqlite.close();

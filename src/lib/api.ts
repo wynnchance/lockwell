@@ -159,15 +159,15 @@ export function isAuthError(error: unknown): error is ApiError {
 }
 
 export interface RecoveryPreloginResponse {
-  enabled: boolean;
-  salt: string | null;
-  kdfIterations: number | null;
-  vault: EncryptedBlob | null;
+  salt: string;
+  kdfIterations: number;
 }
 
 export function saveRecoveryEnvelope(
   token: string,
   input: {
+    /** Verifier for the current master password. A session token alone cannot set a recovery key. */
+    currentAuthVerifier: string;
     salt: string;
     kdfIterations: number;
     authVerifier: string;
@@ -185,6 +185,16 @@ export function recoveryPrelogin(email: string): Promise<RecoveryPreloginRespons
   return request<RecoveryPreloginResponse>("/api/auth/recovery/prelogin", {
     method: "POST",
     body: JSON.stringify({ email }),
+  });
+}
+
+export function fetchRecoveryVault(input: {
+  email: string;
+  recoveryVerifier: string;
+}): Promise<EncryptedBlob> {
+  return request<EncryptedBlob>("/api/auth/recovery/vault", {
+    method: "POST",
+    body: JSON.stringify(input),
   });
 }
 

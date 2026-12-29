@@ -13,7 +13,9 @@ Lockwell is a cross-device password manager and installable PWA. Vault encryptio
 - Changing the master password re-encrypts the vault locally, then uploads the new blob.
 - Encrypted backup export/import uses the same client-side cryptography.
 
-If the master password is lost, use a recovery kit or an encrypted backup. Lockwell cannot recover either secret for you. The recovery key never leaves the device except in the kit you download or print.
+If the master password is lost, use a recovery kit or an encrypted backup. Lockwell cannot recover either secret for you.
+
+A recovery kit has two parts. The downloaded kit file holds only an encrypted copy of the vault. The recovery key is shown once on screen for you to print or write down. It is never sent to the server and never written into the kit file. Keep the key and the file in separate places, because anyone with both can open the vault. Setting or replacing a recovery kit requires the master password, not just a signed-in session.
 
 ## Features
 
@@ -68,7 +70,7 @@ Environment variables:
 
 - `PORT` — HTTP port (default `8080` in production, `8787` in development)
 - `LOCKWELL_DB` — SQLite path (default `data/lockwell.sqlite`)
-- `LOCKWELL_PEPPER` — server secret used to hash auth verifiers, session tokens, and dummy prelogin salts
+- `LOCKWELL_PEPPER` — server secret used to hash auth verifiers, session tokens, and dummy prelogin salts. Required when `NODE_ENV=production`: the server refuses to start without it. Generate one with `openssl rand -base64 48`.
 
 ## Tests
 
@@ -117,4 +119,6 @@ npm run deploy
 
 ## Node hosting
 
-Lockwell can also run as a single Node process plus a SQLite file. Persist the `data/` directory (or set `LOCKWELL_DB`) so accounts survive restarts. Serve the app over HTTPS in production so the PWA, clipboard, and service worker work correctly.
+Lockwell can also run as a single Node process plus a SQLite file. Set `LOCKWELL_PEPPER` first. Persist the `data/` directory (or set `LOCKWELL_DB`) so accounts survive restarts. Serve the app over HTTPS in production so the PWA, clipboard, and service worker work correctly.
+
+With Docker, pass the pepper at run time, for example `docker run -e LOCKWELL_PEPPER="$(openssl rand -base64 48)" ...`, and keep the same value across restarts. Changing it signs everyone out and invalidates stored login verifiers.

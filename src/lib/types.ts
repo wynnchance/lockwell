@@ -119,7 +119,11 @@ export interface RecoveryKit {
     iv: string;
     ciphertext: string;
   };
-  recoveryKey: string;
+  /**
+   * Only present in kit files written by older versions. New kit files never
+   * hold the key: the file is useless without the key the user wrote down.
+   */
+  recoveryKey?: string;
 }
 
 export interface RemoteVault extends EncryptedBlob {

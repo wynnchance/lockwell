@@ -288,8 +288,9 @@ export function RecoverView({
         </button>
         <h2>Recover vault</h2>
         <p className="muted">
-          Use the recovery key from your kit. If you have the downloaded kit file, Lockwell can
-          restore the vault even without the sync server. A new master password is required.
+          Enter the recovery key you printed or wrote down. If you also have the downloaded kit
+          file, Lockwell can restore the vault even without the sync server. A new master password
+          is required.
         </p>
         {error ? <div className="banner error">{error}</div> : null}
         <label className="field">
@@ -302,7 +303,10 @@ export function RecoverView({
             value={recoveryKey}
             onChange={(event) => setRecoveryKey(event.target.value)}
             placeholder="XXXX-XXXX-XXXX-XXXX"
-            required={!kitFile}
+            autoComplete="off"
+            autoCapitalize="characters"
+            spellCheck={false}
+            required
           />
         </label>
         <label className="field">

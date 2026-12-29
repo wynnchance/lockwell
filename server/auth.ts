@@ -4,8 +4,10 @@ export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 
+export const MAX_EMAIL_LENGTH = 254;
+
 export function isValidEmail(email: string): boolean {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+  return email.length <= MAX_EMAIL_LENGTH && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -68,8 +70,13 @@ export async function verifySecret(
   return timingSafeEqual(expected, stored);
 }
 
-export async function dummySaltForEmail(email: string, pepper: string): Promise<string> {
-  const mac = await hmacSha256(pepper, `salt:${normalizeEmail(email)}`);
+export async function dummySaltForEmail(
+  email: string,
+  pepper: string,
+  purpose: "login" | "recovery" = "login",
+): Promise<string> {
+  const label = purpose === "login" ? "salt" : "recovery-salt";
+  const mac = await hmacSha256(pepper, `${label}:${normalizeEmail(email)}`);
   return bytesToBase64(mac.subarray(0, 16));
 }
 
