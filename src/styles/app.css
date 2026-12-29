@@ -37,6 +37,8 @@
 * { box-sizing: border-box; }
 html, body, #root { min-height: 100%; }
 html, body { margin: 0; }
+/* Nothing may make the page wider than the screen. */
+html, body { max-width: 100%; overflow-x: clip; }
 body {
   font-family: var(--font);
   background:
@@ -145,6 +147,10 @@ label.row input[type="checkbox"] {
   color: var(--ink);
 }
 .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+/* Button labels wrap between words only, never mid-word. */
+.btn, .chip, .nav-btn { overflow-wrap: normal; word-break: normal; }
+.row > .btn, .secret-row > .btn, .spread > .btn { flex: 0 0 auto; }
+.row > input, .row > select { flex: 1 1 auto; min-width: 0; }
 .btn-primary { background: var(--accent); color: #f7fffB; font-weight: 650; }
 .btn-primary:hover { background: var(--accent-strong); }
 .btn-danger { background: var(--danger); color: white; }
@@ -192,12 +198,15 @@ label.row input[type="checkbox"] {
 .vault-layout {
   min-height: 100dvh;
   display: grid;
-  grid-template-columns: 1fr;
+  /* minmax(0, ...) lets the column shrink to the screen. A bare 1fr grows to fit its widest
+     child, which is what made phones scroll sideways. */
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
   align-content: stretch;
 }
 .sidebar, .topbar, .detail-pane, .list-pane {
   background: color-mix(in srgb, var(--bg-elev) 92%, transparent);
+  min-width: 0;
 }
 .topbar {
   position: sticky;
@@ -258,10 +267,11 @@ label.row input[type="checkbox"] {
 .item-list { display: grid; gap: 8px; padding: 12px 14px 96px; }
 .item-card {
   display: grid;
-  grid-template-columns: 42px 1fr auto;
+  grid-template-columns: 42px minmax(0, 1fr) auto;
   gap: 10px;
   align-items: center;
   width: 100%;
+  min-width: 0;
   text-align: left;
   border: 1px solid var(--line);
   background: var(--bg-elev);
@@ -269,7 +279,7 @@ label.row input[type="checkbox"] {
   padding: 12px;
 }
 .item-card.active { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-.trash-card { grid-template-columns: 42px 1fr; align-items: start; }
+.trash-card { grid-template-columns: 42px minmax(0, 1fr); align-items: start; }
 .trash-actions { margin-top: 10px; }
 .trash-actions .btn { white-space: nowrap; }
 .avatar {
@@ -284,6 +294,20 @@ label.row input[type="checkbox"] {
 }
 .item-card h3, .detail-pane h2 { margin: 0; font-size: 1rem; }
 .item-card p { margin: 2px 0 0; color: var(--muted); font-size: 0.86rem; }
+/* Long titles and usernames are cut with an ellipsis in the list, and wrap in the detail view. */
+.item-card h3, .item-card p {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.item-card > span {
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.detail-pane, .modal, .banner, .auth-card { overflow-wrap: anywhere; }
+.stack > * { min-width: 0; }
 
 .detail-pane {
   display: none;
@@ -312,7 +336,7 @@ label.row input[type="checkbox"] {
   background: var(--bg-soft);
 }
 .totp-code {
-  font-size: 1.8rem;
+  font-size: clamp(1.3rem, 7vw, 1.8rem);
   letter-spacing: 0.18em;
   font-variant-numeric: tabular-nums;
 }
@@ -407,6 +431,12 @@ label.row input[type="checkbox"] {
   .lock-btn {
     padding: 8px 10px;
   }
+  .secret-row { flex-wrap: wrap; }
+  .secret-row > :first-child { flex: 1 1 100%; }
+  .spread, .row { min-width: 0; }
+  .modal { padding: 16px 14px; }
+  /* 16px stops iPhones zooming the page in when a field is tapped. */
+  input, select, textarea { font-size: 16px; }
   .list-pane { grid-row: 2; }
   .detail-pane.open {
     position: fixed;
